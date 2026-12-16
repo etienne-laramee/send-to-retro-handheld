@@ -1,17 +1,21 @@
 # Send to Retro Handheld
 
-Right-click any ROM file, `.zip` archive, or folder on Windows (`Send to -> Miyoo` / `Send to -> TrimUI`) to automatically extract, sort by console, clean filenames, upload over Wi-Fi/SSH, scrape box art, and refresh game lists.
+Right-click any ROM file, BIOS file, `.zip` archive, or folder on Windows (`Send to -> Miyoo` / `Send to -> TrimUI` / `Send to -> Batocera`) to automatically extract, sort by console, dispatch BIOS files, clean ROM filenames, upload over Wi-Fi/SSH, scrape box art, and refresh game lists.
 
-Supports **Miyoo Mini Plus (OnionOS)** and **TrimUI Smart Pro S (SpruceOS)** out of the box, with zero external Python dependencies (stdlib only).
+Supports **Miyoo Mini Plus (OnionOS)**, **TrimUI Smart Pro S (SpruceOS)**, **Batocera**, and **Bazzite (EmuDeck)** out of the box, with zero external Python dependencies (stdlib only).
 
 ## Features
 
 - **Windows Right-Click Integration**: `install.ps1` generates a `Send to` shortcut for every device configured in `config.json`.
 - **Automatic IP Discovery & Persistence**:
-  1. Tries the device's last-known IP from `config.json`.
-  2. If unreachable (e.g. DHCP lease changed), scans your local `/24` subnet(s) in parallel for SSH and verifies the device OS so Miyoo and TrimUI never get mixed up.
-  3. If the scan finds nothing, prompts for the IP in a pre-filled popup dialog (with retry loop and console fallback).
-  4. Automatically saves the working IP back into `config.json`.
+  1. Tries the device's last-known IP/hostname from `config.json` (and mDNS `.local` hints for Batocera/Bazzite).
+  2. If unreachable (e.g. DHCP lease changed), scans your local `/24` subnet(s) in parallel for SSH and verifies the device OS so devices never get mixed up.
+  3. If the scan finds nothing, prompts for the IP/hostname in a pre-filled popup dialog (with retry loop and console fallback).
+  4. Automatically saves the working IP/hostname back into `config.json`.
+- **Automatic BIOS Dispatching**:
+  - Detects standard BIOS files by filename, regex family (e.g. PS2 `scph#####`/`ps2-*`, Atari ST `tos*.img`, Amiga Kickstarts), or verified MD5 hash (even if renamed).
+  - Keeps zipped BIOS archives (`neogeo.zip`, `naomi.zip`, `awbios.zip`, etc.) intact while unpacking multi-BIOS `.zip` packs (and mixed ROM + BIOS packs).
+  - Routes each BIOS to its OS-specific folder and subfolder (e.g. `/userdata/bios/dc/dc_boot.bin`, `/userdata/bios/ps2/...`, `/userdata/bios/GC/USA/IPL.bin`, `/mnt/SDCARD/BIOS/...`), preserving exact case-sensitive filenames and skipping ROM box-art scraping.
 - **ROM & ZIP Handling**:
   - Automatically extracts `.zip` archives into a temporary folder (leaving your original `.zip` untouched), searching subfolders and ignoring junk files (`.txt`, `.nfo`, `__MACOSX`).
   - Keeps PlayStation `.cue` files paired with their referenced `.bin` tracks intact.
@@ -43,4 +47,4 @@ python miyoo_send.py --device TrimUI --dry-run "C:\Downloads\roms\"
 
 ## Adding Another Device
 
-Add a new entry under `"devices"` in `config.json` (with `"os": "onion"` or `"spruce"`) and re-run `.\install.ps1`.
+Add a new entry under `"devices"` in `config.json` (with `"os": "onion"`, `"spruce"`, `"batocera"`, or `"bazzite"`; optional `"roms_dir"` / `"bios_dir"` overrides are also supported) and re-run `.\install.ps1`.

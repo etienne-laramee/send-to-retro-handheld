@@ -1,8 +1,11 @@
-"""Send ROMs (or ZIP archives) to retro handhelds (Miyoo Mini Plus / OnionOS, TrimUI Smart Pro S / SpruceOS).
+"""Send ROMs, BIOS files, or ZIP archives to retro gaming devices:
+Miyoo Mini Plus (OnionOS), TrimUI Smart Pro S (SpruceOS), Batocera, and Bazzite (EmuDeck).
+
 Usage: miyoo_send.py [--device NAME] [--ip ADDR] [--dry-run] file [file ...]
 Config: config.json next to this script."""
 import argparse
 import concurrent.futures
+import hashlib
 import ipaddress
 import json
 import os
@@ -21,11 +24,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(HERE, "config.json")
 EXAMPLE_CONFIG_PATH = os.path.join(HERE, "config.example.json")
 
-ROMS = "/mnt/SDCARD/Roms"
-EMU = "/mnt/SDCARD/Emu"
-
-# Shared single-file ROM extension -> Roms folder
-BASE_EXT = {
+# Shared single-file ROM extension -> uppercase handheld folder name (OnionOS / SpruceOS)
+HANDHELD_BASE_EXT = {
     "nes": "FC", "fds": "FC", "unf": "FC", "unif": "FC",
     "sfc": "SFC", "smc": "SFC", "fig": "SFC", "swc": "SFC",
     "gb": "GB", "gbc": "GBC", "gba": "GBA",
@@ -37,17 +37,44 @@ BASE_EXT = {
     "cue": "PS", "pbp": "PS",
 }
 
+# Lowercase EmulationStation ROM extension -> folder name (Batocera / EmuDeck)
+ES_BASE_EXT = {
+    "nes": "nes", "unf": "nes", "unif": "nes", "fds": "fds",
+    "sfc": "snes", "smc": "snes", "fig": "snes", "swc": "snes",
+    "gb": "gb", "gbc": "gbc", "gba": "gba",
+    "md": "megadrive", "gen": "megadrive", "smd": "megadrive",
+    "sms": "mastersystem", "gg": "gamegear", "32x": "sega32x",
+    "pce": "pcengine", "ngp": "ngp", "ngc": "ngpc", "ws": "wswan", "wsc": "wswanc",
+    "vb": "virtualboy", "a26": "atari2600", "a78": "atari7800", "lnx": "lynx",
+    "p8": "pico8", "dosz": "dos", "nds": "nds", "min": "pokemini",
+    "z64": "n64", "n64": "n64", "v64": "n64",
+    "cso": "psp", "cdi": "dreamcast", "gdi": "dreamcast",
+    "rvz": "gamecube", "gcz": "gamecube", "gcm": "gamecube",
+    "wbfs": "wii", "wad": "wii",
+    "3ds": "3ds", "cci": "3ds", "cia": "3ds",
+    "nsp": "switch", "xci": "switch",
+    "cue": "psx", "pbp": "psx",
+}
+
 OS_PROFILES = {
     "onion": {
-        "extra_ext": {"chd": "PS"},
+        "roms_root": "/mnt/SDCARD/Roms",
+        "bios_root": "/mnt/SDCARD/BIOS",
+        "emu_root": "/mnt/SDCARD/Emu",
+        "ext_map": {**HANDHELD_BASE_EXT, "chd": "PS"},
         "ambiguous": {"zip", "7z", "iso", "bin", "img"},
         "systems_pick": [
             "SFC", "FC", "GB", "GBC", "GBA", "MD", "MS", "GG", "PCE",
             "NGP", "WS", "ATARI", "ARCADE", "FBNEO", "NEOGEO", "PS", "DOS",
         ],
+        "uppercase_system": True,
     },
     "spruce": {
-        "extra_ext": {
+        "roms_root": "/mnt/SDCARD/Roms",
+        "bios_root": "/mnt/SDCARD/BIOS",
+        "emu_root": "/mnt/SDCARD/Emu",
+        "ext_map": {
+            **HANDHELD_BASE_EXT,
             "z64": "N64", "n64": "N64", "v64": "N64",
             "cso": "PSP", "cdi": "DC", "gdi": "DC",
         },
@@ -57,44 +84,315 @@ OS_PROFILES = {
             "NGP", "WS", "ATARI", "ARCADE", "FBNEO", "NEOGEO", "PS",
             "N64", "PSP", "DC", "SATURN", "SEGACD", "NDS", "DOS",
         ],
+        "uppercase_system": True,
+    },
+    "batocera": {
+        "roms_root": "/userdata/roms",
+        "bios_root": "/userdata/bios",
+        "emu_root": None,
+        "ext_map": dict(ES_BASE_EXT),
+        "ambiguous": {"zip", "7z", "iso", "bin", "img", "chd", "cso"},
+        "systems_pick": [
+            "snes", "nes", "gb", "gbc", "gba", "nds", "n64", "gamecube", "wii",
+            "megadrive", "mastersystem", "gamegear", "segacd", "saturn", "dreamcast",
+            "psx", "ps2", "psp", "pcengine", "neogeo", "arcade", "fbneo", "3do", "dos",
+        ],
+        "uppercase_system": False,
+    },
+    "bazzite": {
+        "roms_root": "~/Emulation/roms",
+        "bios_root": "~/Emulation/bios",
+        "emu_root": None,
+        "ext_map": {**ES_BASE_EXT, "rvz": "gc", "gcz": "gc", "gcm": "gc"},
+        "ambiguous": {"zip", "7z", "iso", "bin", "img", "chd"},
+        "systems_pick": [
+            "snes", "nes", "gb", "gbc", "gba", "nds", "3ds", "n64", "gc", "wii", "switch",
+            "megadrive", "mastersystem", "gamegear", "segacd", "saturn", "dreamcast",
+            "psx", "ps2", "psp", "pcengine", "neogeo", "arcade", "fbneo", "3do", "dos",
+        ],
+        "uppercase_system": False,
     },
 }
+OS_PROFILES["emudeck"] = OS_PROFILES["bazzite"]
 
 # Disc formats that cannot run zipped even when system is ambiguous on multi-disc devices
 EXTRACTABLE_DISC_EXT = {"chd", "iso"}
 
-# System folder -> candidate Libretro Thumbnails repo folder names (for SpruceOS PC-side scraping)
+# ---------------------------------------------------------------------------
+# BIOS detection & per-OS folder dispatching
+# ---------------------------------------------------------------------------
+# Max file size to hash for MD5 BIOS fallback (16 MiB covers PS2 4 MiB + GC + NDS/DSi BIOSes)
+BIOS_MD5_MAX_BYTES = 16 * 1024 * 1024
+
+# Per-category BIOS subfolder under bios_root for each OS family.
+# Empty string "" means directly inside bios_root.
+BIOS_CATEGORY_SUBDIR = {
+    "flat":     {"onion": "",      "spruce": "",       "batocera": "",         "bazzite": ""},
+    "ps1":      {"onion": "",      "spruce": "",       "batocera": "",         "bazzite": ""},
+    "ps2":      {"onion": "",      "spruce": "",       "batocera": "ps2",      "bazzite": ""},
+    "dc":       {"onion": "",      "spruce": "dc",     "batocera": "dc",       "bazzite": "dc"},
+    "neocd":    {"onion": "neocd", "spruce": "neocd",  "batocera": "neocd",    "bazzite": "neocd"},
+    "amiga":    {"onion": "",      "spruce": "",       "batocera": "amiga",    "bazzite": ""},
+    "fbneo":    {"onion": "",      "spruce": "",       "batocera": "fbneo",    "bazzite": ""},
+    "keropi":   {"onion": "keropi","spruce": "keropi", "batocera": "keropi",   "bazzite": "keropi"},
+    "gc_usa":   {"onion": "",      "spruce": "",       "batocera": "GC/USA",   "bazzite": "GC/USA"},
+    "gc_eur":   {"onion": "",      "spruce": "",       "batocera": "GC/EUR",   "bazzite": "GC/EUR"},
+    "gc_jap":   {"onion": "",      "spruce": "",       "batocera": "GC/JAP",   "bazzite": "GC/JAP"},
+    "switch_k": {"onion": "",      "spruce": "",       "batocera": "switch",   "bazzite": "yuzu/keys"},
+}
+
+# Zipped BIOS archives that MUST NOT be extracted when right-clicked
+# lowercase filename -> (category, canonical_filename)
+ZIPPED_BIOS_FILES = {
+    "neogeo.zip":   ("flat",  "neogeo.zip"),
+    "naomi.zip":    ("dc",    "naomi.zip"),
+    "naomi2.zip":   ("dc",    "naomi2.zip"),
+    "awbios.zip":   ("dc",    "awbios.zip"),
+    "f355bios.zip": ("dc",    "f355bios.zip"),
+    "hod2bios.zip": ("dc",    "hod2bios.zip"),
+    "pgm.zip":      ("fbneo", "pgm.zip"),
+    "qsound.zip":   ("fbneo", "qsound.zip"),
+    "skns.zip":     ("fbneo", "skns.zip"),
+    "ym2608.zip":   ("fbneo", "ym2608.zip"),
+    "isgsm.zip":    ("fbneo", "isgsm.zip"),
+    "decocass.zip": ("fbneo", "decocass.zip"),
+}
+
+# Known non-zipped BIOS filenames (lowercase -> (category, canonical_filename))
+KNOWN_BIOS_FILES = {
+    # PlayStation 1
+    "scph1000.bin": ("ps1", "scph1000.bin"),
+    "scph1001.bin": ("ps1", "scph1001.bin"),
+    "scph1002.bin": ("ps1", "scph1002.bin"),
+    "scph101.bin":  ("ps1", "scph101.bin"),
+    "scph5500.bin": ("ps1", "scph5500.bin"),
+    "scph5501.bin": ("ps1", "scph5501.bin"),
+    "scph5502.bin": ("ps1", "scph5502.bin"),
+    "scph7001.bin": ("ps1", "scph7001.bin"),
+    "scph7502.bin": ("ps1", "scph7502.bin"),
+    "ps1_rom.bin":  ("ps1", "ps1_rom.bin"),
+    "psxonpsp660.bin": ("ps1", "psxonpsp660.bin"),
+    # PlayStation 2 (explicit common names; regex below also catches scph##### & ps2-*)
+    "rom1.bin": ("ps2", "rom1.bin"),
+    "rom2.bin": ("ps2", "rom2.bin"),
+    "erom.bin": ("ps2", "erom.bin"),
+    # Game Boy / GBC / GBA / Super Game Boy
+    "gb_bios.bin":  ("flat", "gb_bios.bin"),
+    "gbc_bios.bin": ("flat", "gbc_bios.bin"),
+    "gba_bios.bin": ("flat", "gba_bios.bin"),
+    "sgb_boot.bin": ("flat", "sgb_boot.bin"),
+    "sgb2_boot.bin": ("flat", "sgb2_boot.bin"),
+    "sgb1.sfc":     ("flat", "SGB1.sfc"),
+    "sgb2.sfc":     ("flat", "SGB2.sfc"),
+    # Nintendo DS / DSi
+    "bios7.bin":        ("flat", "bios7.bin"),
+    "bios9.bin":        ("flat", "bios9.bin"),
+    "firmware.bin":     ("flat", "firmware.bin"),
+    "dsi_bios7.bin":    ("flat", "dsi_bios7.bin"),
+    "dsi_bios9.bin":    ("flat", "dsi_bios9.bin"),
+    "dsi_firmware.bin": ("flat", "dsi_firmware.bin"),
+    "dsi_nand.bin":     ("flat", "dsi_nand.bin"),
+    # Famicom Disk System & Sufami & Pokemon Mini
+    "disksys.rom": ("flat", "disksys.rom"),
+    "stbios.bin":  ("flat", "STBIOS.bin"),
+    "bios.min":    ("flat", "bios.min"),
+    # PC Engine / TurboGrafx-CD / PC-FX
+    "syscard1.pce": ("flat", "syscard1.pce"),
+    "syscard2.pce": ("flat", "syscard2.pce"),
+    "syscard3.pce": ("flat", "syscard3.pce"),
+    "gexpress.pce": ("flat", "gexpress.pce"),
+    "pcfx.rom":     ("flat", "pcfx.rom"),
+    # Sega CD / Mega CD / Master System / Game Gear
+    "bios_cd_u.bin":   ("flat", "bios_CD_U.bin"),
+    "bios_cd_e.bin":   ("flat", "bios_CD_E.bin"),
+    "bios_cd_j.bin":   ("flat", "bios_CD_J.bin"),
+    "us_scd1_9210.bin": ("flat", "us_scd1_9210.bin"),
+    "eu_mcd1_9210.bin": ("flat", "eu_mcd1_9210.bin"),
+    "jp_mcd1_9112.bin": ("flat", "jp_mcd1_9112.bin"),
+    "bios_u.sms":      ("flat", "bios_U.sms"),
+    "bios_e.sms":      ("flat", "bios_E.sms"),
+    "bios_j.sms":      ("flat", "bios_J.sms"),
+    "bios.gg":         ("flat", "bios.gg"),
+    # Sega Saturn
+    "sega_101.bin":      ("flat", "sega_101.bin"),
+    "mpr-17933.bin":     ("flat", "mpr-17933.bin"),
+    "mpr-18811-mx.ic1":  ("flat", "mpr-18811-mx.ic1"),
+    "mpr-19367-mx.ic1":  ("flat", "mpr-19367-mx.ic1"),
+    "saturn_bios.bin":   ("flat", "saturn_bios.bin"),
+    # Dreamcast
+    "dc_boot.bin":  ("dc", "dc_boot.bin"),
+    "dc_flash.bin": ("dc", "dc_flash.bin"),
+    # NeoGeo CD
+    "neocd_f.rom":    ("neocd", "neocd_f.rom"),
+    "neocd_sf.rom":   ("neocd", "neocd_sf.rom"),
+    "neocd_t.rom":    ("neocd", "neocd_t.rom"),
+    "neocd_st.rom":   ("neocd", "neocd_st.rom"),
+    "neocd_z.rom":    ("neocd", "neocd_z.rom"),
+    "neocd_sz.rom":   ("neocd", "neocd_sz.rom"),
+    "front-sp1.bin":  ("neocd", "front-sp1.bin"),
+    "top-sp1.bin":    ("neocd", "top-sp1.bin"),
+    "neocd.bin":      ("neocd", "neocd.bin"),
+    "uni-bioscd.rom": ("neocd", "uni-bioscd.rom"),
+    "000-lo.lo":      ("neocd", "000-lo.lo"),
+    # Atari Lynx / 5200 / 7800 / 800 / ST
+    "lynxboot.img":     ("flat", "lynxboot.img"),
+    "5200.rom":         ("flat", "5200.rom"),
+    "7800 bios (u).rom": ("flat", "7800 BIOS (U).rom"),
+    "atariosa.rom":     ("flat", "ATARIOSA.ROM"),
+    "atariosb.rom":     ("flat", "ATARIOSB.ROM"),
+    "atarixl.rom":      ("flat", "ATARIXL.ROM"),
+    "ataribas.rom":     ("flat", "ATARIBAS.ROM"),
+    "tos.img":          ("flat", "tos.img"),
+    # 3DO
+    "panafz1.bin":              ("flat", "panafz1.bin"),
+    "panafz10.bin":             ("flat", "panafz10.bin"),
+    "panafz10-norsa.bin":       ("flat", "panafz10-norsa.bin"),
+    "panafz10e-anvil.bin":      ("flat", "panafz10e-anvil.bin"),
+    "panafz10e-anvil-norsa.bin": ("flat", "panafz10e-anvil-norsa.bin"),
+    "goldstar.bin":             ("flat", "goldstar.bin"),
+    "sanyotry.bin":             ("flat", "sanyotry.bin"),
+    "3do_arcade_saot.bin":      ("flat", "3do_arcade_saot.bin"),
+    # Amiga Kickstarts
+    "kick33180.a500":     ("amiga", "kick33180.A500"),
+    "kick34005.a500":     ("amiga", "kick34005.A500"),
+    "kick37175.a500":     ("amiga", "kick37175.A500"),
+    "kick37350.a600":     ("amiga", "kick37350.A600"),
+    "kick40063.a600":     ("amiga", "kick40063.A600"),
+    "kick39106.a1200":    ("amiga", "kick39106.A1200"),
+    "kick40068.a1200":    ("amiga", "kick40068.A1200"),
+    "kick40068.a4000":    ("amiga", "kick40068.A4000"),
+    "kick40060.cd32":     ("amiga", "kick40060.CD32"),
+    "kick40060.cd32.ext": ("amiga", "kick40060.CD32.ext"),
+    "kick34005.cdtv":     ("amiga", "kick34005.CDTV"),
+    # Classic home consoles / computers
+    "colecovision.rom": ("flat", "colecovision.rom"),
+    "exec.bin":         ("flat", "exec.bin"),
+    "grom.bin":         ("flat", "grom.bin"),
+    "o2rom.bin":        ("flat", "o2rom.bin"),
+    "c52.bin":          ("flat", "c52.bin"),
+    "msx.rom":          ("flat", "MSX.ROM"),
+    "msx2.rom":         ("flat", "MSX2.ROM"),
+    "msx2ext.rom":      ("flat", "MSX2EXT.ROM"),
+    "msx2p.rom":        ("flat", "MSX2P.ROM"),
+    "msx2pext.rom":     ("flat", "MSX2PEXT.ROM"),
+    "iplrom.dat":       ("keropi", "iplrom.dat"),
+    "cgrom.dat":        ("keropi", "cgrom.dat"),
+    # Xbox & Switch keys
+    "mcpx_1.0.bin":     ("flat", "mcpx_1.0.bin"),
+    "complex_4627.bin": ("flat", "Complex_4627.bin"),
+    "prod.keys":        ("switch_k", "prod.keys"),
+    "title.keys":       ("switch_k", "title.keys"),
+}
+
+# Per-OS filename casing overrides (where one OS strictly expects different casing)
+BIOS_FILENAME_OVERRIDES = {
+    ("onion", "psxonpsp660.bin"): "PSXONPSP660.bin",
+    ("spruce", "psxonpsp660.bin"): "PSXONPSP660.bin",
+}
+
+# Verified MD5 hashes -> (category, canonical_filename) for renamed BIOS files & regional GameCube IPLs
+BIOS_MD5_MAP = {
+    # PS1
+    "6e3735ff4c7dc899ee98981385f6f3d0": ("ps1", "scph101.bin"),
+    "dc2b9bf8da62ec93e868cfd29f0d067d": ("ps1", "scph1001.bin"),
+    "8dd7d5296a650fac7319bce665a6a53c": ("ps1", "scph5500.bin"),
+    "490f666e1afb15b7362b406ed1cea246": ("ps1", "scph5501.bin"),
+    "32736f17079d0b2b7024407c39bd3050": ("ps1", "scph5502.bin"),
+    "c53ca5908936d412331790f4426c6c33": ("ps1", "psxonpsp660.bin"),
+    # PS2
+    "21038400dc633070a78ad53090c53017": ("ps2", "ps2-0230a-20080220.bin"),
+    "d5ce2c7d119f563ce04bc04dbc3a323e": ("ps2", "scph39001.bin"),
+    "28922c703cc7d2cf856f177f2985b3a9": ("ps2", "scph10000.bin"),
+    # GB / GBC / GBA / SGB
+    "32fbbd84168d3482956eb3c5051637f5": ("flat", "gb_bios.bin"),
+    "dbfce9db9deaa2567f6a84fde55f9680": ("flat", "gbc_bios.bin"),
+    "a860e8c0b6d573d191e4ec7db1b1e4f6": ("flat", "gba_bios.bin"),
+    "d574d4f9c12f305074798f54c091a8b4": ("flat", "sgb_boot.bin"),
+    "e0430bca9925fb9882148fd2dc2418c1": ("flat", "sgb2_boot.bin"),
+    "b15ddb15721c657d82c5bab6db982ee9": ("flat", "SGB1.sfc"),
+    "8ecd73eb4edf7ed7e81aef1be80031d5": ("flat", "SGB2.sfc"),
+    # NDS
+    "df692a80a5b1bc90728bc3dfc76cd948": ("flat", "bios7.bin"),
+    "a392174eb3e572fed6447e956bde4b25": ("flat", "bios9.bin"),
+    # FDS / PCE / Sega CD / Saturn / Dreamcast
+    "ca30b50f880eb660a320674ed365ef7a": ("flat", "disksys.rom"),
+    "38179df8f4ac870017db21ebcbf53114": ("flat", "syscard3.pce"),
+    "854b9150240a198070150e4566ae1290": ("flat", "bios_CD_U.bin"),
+    "e66fa1dc5820d254611fdcdba0662372": ("flat", "bios_CD_E.bin"),
+    "278a9397d192149e84e820ac621a8edd": ("flat", "bios_CD_J.bin"),
+    "85ec9ca47d8f6807718151cbcca8b964": ("flat", "sega_101.bin"),
+    "3240872c70984b6cbfda1586cab68dbe": ("flat", "mpr-17933.bin"),
+    "af5828fdff51384f99b3c4926be27762": ("flat", "saturn_bios.bin"),
+    "e10c53c2f8b90bab96ead2d368858623": ("dc", "dc_boot.bin"),
+    # GameCube IPL (EUR vs USA/JAP)
+    "db92574caab77a7ec99d4605fd6f2450": ("gc_eur", "IPL.bin"),
+    "b17148254a5799684c7d783206504926": ("gc_usa", "IPL.bin"),
+    # Lynx / 3DO / Atari 5200 / NeoGeo / Xbox
+    "fcd403db69f54290b51035d82f835e7b": ("flat", "lynxboot.img"),
+    "f47264dd47fe30f73ab3c010015c155b": ("flat", "panafz1.bin"),
+    "51f2f43ae2f3508a14d9f56597e2d3ce": ("flat", "panafz10.bin"),
+    "8639fd5e549bd6238cfee79e3e749114": ("flat", "goldstar.bin"),
+    "281f20ea4320404ec820fb7ec0693b38": ("flat", "5200.rom"),
+    "dffb72f116d36d025068b23970a4f6df": ("flat", "neogeo.zip"),
+    "eb4099aeb42ef089cfe94f8fe95e51f6": ("dc", "naomi.zip"),
+    "85254fbe320ca82a768ec2c26bb08def": ("dc", "awbios.zip"),
+    "d49c52a4102f6df7bcf8d0617ac475ed": ("flat", "mcpx_1.0.bin"),
+    "39cee882148a87f93cb440b99dde3ceb": ("flat", "Complex_4627.bin"),
+}
+
+# System folder -> candidate Libretro Thumbnails repo folder names (for PC-side box art scraping)
 LIBRETRO_SYSTEMS = {
     "FC": ["Nintendo - Nintendo Entertainment System", "Nintendo - Family Computer Disk System"],
+    "NES": ["Nintendo - Nintendo Entertainment System"],
     "FDS": ["Nintendo - Family Computer Disk System"],
     "SFC": ["Nintendo - Super Nintendo Entertainment System"],
+    "SNES": ["Nintendo - Super Nintendo Entertainment System"],
     "GB": ["Nintendo - Game Boy"],
     "GBC": ["Nintendo - Game Boy Color"],
     "GBA": ["Nintendo - Game Boy Advance"],
     "NDS": ["Nintendo - Nintendo DS"],
+    "3DS": ["Nintendo - Nintendo 3DS"],
     "N64": ["Nintendo - Nintendo 64"],
+    "GC": ["Nintendo - GameCube"],
+    "GAMECUBE": ["Nintendo - GameCube"],
+    "WII": ["Nintendo - Wii"],
     "VB": ["Nintendo - Virtual Boy"],
+    "VIRTUALBOY": ["Nintendo - Virtual Boy"],
     "POKE": ["Nintendo - Pokemon Mini"],
+    "POKEMINI": ["Nintendo - Pokemon Mini"],
     "MD": ["Sega - Mega Drive - Genesis"],
+    "MEGADRIVE": ["Sega - Mega Drive - Genesis"],
     "MS": ["Sega - Master System - Mark III"],
+    "MASTERSYSTEM": ["Sega - Master System - Mark III"],
     "GG": ["Sega - Game Gear"],
+    "GAMEGEAR": ["Sega - Game Gear"],
     "THIRTYTWOX": ["Sega - 32X"],
     "32X": ["Sega - 32X"],
+    "SEGA32X": ["Sega - 32X"],
     "SEGACD": ["Sega - Mega-CD - Sega CD"],
     "SATURN": ["Sega - Saturn"],
     "DC": ["Sega - Dreamcast"],
+    "DREAMCAST": ["Sega - Dreamcast"],
     "PS": ["Sony - PlayStation"],
+    "PSX": ["Sony - PlayStation"],
+    "PS2": ["Sony - PlayStation 2"],
     "PSP": ["Sony - PlayStation Portable"],
     "PCE": ["NEC - PC Engine - TurboGrafx 16"],
+    "PCENGINE": ["NEC - PC Engine - TurboGrafx 16"],
     "PCECD": ["NEC - PC Engine CD - TurboGrafx-CD"],
     "NGP": ["SNK - Neo Geo Pocket Color", "SNK - Neo Geo Pocket"],
     "NGPC": ["SNK - Neo Geo Pocket Color"],
     "NEOGEO": ["SNK - Neo Geo"],
     "WS": ["Bandai - WonderSwan Color", "Bandai - WonderSwan"],
+    "WSWAN": ["Bandai - WonderSwan"],
     "WSC": ["Bandai - WonderSwan Color"],
+    "WSWANC": ["Bandai - WonderSwan Color"],
     "ATARI": ["Atari - 2600"],
+    "ATARI2600": ["Atari - 2600"],
     "SEVENTYEIGHTHUNDRED": ["Atari - 7800"],
+    "ATARI7800": ["Atari - 7800"],
     "LYNX": ["Atari - Lynx"],
+    "3DO": ["The 3DO Company - 3DO"],
     "ARCADE": ["MAME", "FBNeo - Arcade Games"],
     "FBNEO": ["FBNeo - Arcade Games", "MAME"],
     "DOS": ["DOS"],
@@ -156,10 +454,21 @@ def select_device(cfg, requested_name):
 
 def get_os_profile(dev):
     os_name = dev.get("os", "onion").lower()
-    prof = OS_PROFILES.get(os_name, OS_PROFILES["onion"])
-    ext_map = dict(BASE_EXT)
-    ext_map.update(prof["extra_ext"])
-    return os_name, ext_map, prof["ambiguous"], prof["systems_pick"]
+    canonical_os = "bazzite" if os_name == "emudeck" else os_name
+    prof = OS_PROFILES.get(canonical_os, OS_PROFILES["onion"])
+    roms_root = (dev.get("roms_dir") or prof["roms_root"]).rstrip("/")
+    bios_root = (dev.get("bios_dir") or prof["bios_root"]).rstrip("/")
+    emu_root = prof["emu_root"].rstrip("/") if prof["emu_root"] else None
+    return {
+        "os": canonical_os,
+        "roms_root": roms_root,
+        "bios_root": bios_root,
+        "emu_root": emu_root,
+        "ext_map": dict(prof["ext_map"]),
+        "ambiguous": set(prof["ambiguous"]),
+        "systems_pick": list(prof["systems_pick"]),
+        "uppercase_system": prof["uppercase_system"],
+    }
 
 
 def _escape_bat_value(val):
@@ -174,43 +483,55 @@ class SSHSession:
         self.dev = dev
         self.host = host
         self.port = int(dev.get("port", 22))
-        self.askpass_path = os.path.join(
-            tempfile.gettempdir(), f"handheld_askpass_{os.getpid()}.bat"
-        )
-        with open(self.askpass_path, "w", encoding="ascii", errors="replace") as fh:
-            fh.write("@echo off\r\necho " + _escape_bat_value(str(dev.get("password", ""))) + "\r\n")
+        self.password = str(dev.get("password") or "")
+        self.askpass_path = None
         self.env = os.environ.copy()
-        self.env.update(
-            SSH_ASKPASS=self.askpass_path,
-            SSH_ASKPASS_REQUIRE="force",
-            DISPLAY="x:0",
-        )
+        if self.password:
+            self.askpass_path = os.path.join(
+                tempfile.gettempdir(), f"handheld_askpass_{os.getpid()}.bat"
+            )
+            with open(self.askpass_path, "w", encoding="ascii", errors="replace") as fh:
+                fh.write("@echo off\r\necho " + _escape_bat_value(self.password) + "\r\n")
+            self.env.update(
+                SSH_ASKPASS=self.askpass_path,
+                SSH_ASKPASS_REQUIRE="force",
+                DISPLAY="x:0",
+            )
 
     def cleanup(self):
-        try:
-            if os.path.exists(self.askpass_path):
-                os.remove(self.askpass_path)
-        except OSError:
-            pass
+        if self.askpass_path:
+            try:
+                if os.path.exists(self.askpass_path):
+                    os.remove(self.askpass_path)
+            except OSError:
+                pass
 
     def cmd_for(self, host=None, connect_timeout=10):
         target = host or self.host
-        return [
+        os_name = self.dev.get("os", "onion").lower()
+        cmd = [
             "ssh",
             "-p", str(self.port),
             "-o", "StrictHostKeyChecking=no",
             "-o", "UserKnownHostsFile=NUL",
-            "-o", "NumberOfPasswordPrompts=1",
-            "-o", "HostKeyAlgorithms=+ssh-rsa,ssh-dss",
-            "-o", "PubkeyAcceptedAlgorithms=+ssh-rsa",
-            "-o", "MACs=+hmac-sha1,hmac-sha1-96",
-            "-o", "KexAlgorithms=+diffie-hellman-group14-sha1,diffie-hellman-group1-sha1",
-            "-o", "Ciphers=+aes128-cbc,3des-cbc,aes128-ctr,aes256-ctr",
             "-o", "LogLevel=ERROR",
             "-o", f"ConnectTimeout={connect_timeout}",
-            "-T",
-            f'{self.dev["user"]}@{target}',
         ]
+        if self.password:
+            cmd += ["-o", "NumberOfPasswordPrompts=1"]
+        else:
+            cmd += ["-o", "BatchMode=yes"]
+        # Legacy Dropbear algorithms needed for OnionOS / SpruceOS handhelds
+        if os_name in ("onion", "spruce"):
+            cmd += [
+                "-o", "HostKeyAlgorithms=+ssh-rsa,ssh-dss",
+                "-o", "PubkeyAcceptedAlgorithms=+ssh-rsa",
+                "-o", "MACs=+hmac-sha1,hmac-sha1-96",
+                "-o", "KexAlgorithms=+diffie-hellman-group14-sha1,diffie-hellman-group1-sha1",
+                "-o", "Ciphers=+aes128-cbc,3des-cbc,aes128-ctr,aes256-ctr",
+            ]
+        cmd += ["-T", f'{self.dev["user"]}@{target}']
+        return cmd
 
     def run(self, remote_cmd, host=None, stdin=None, input_bytes=None, connect_timeout=10, timeout=None):
         cmd = self.cmd_for(host=host, connect_timeout=connect_timeout) + [remote_cmd]
@@ -239,6 +560,15 @@ def q(s):  # single-quote for POSIX sh
     return "'" + s.replace("'", "'\\''") + "'"
 
 
+def q_path(path):
+    """Quote a remote POSIX path, safely expanding a leading ~/ via $HOME."""
+    if path == "~":
+        return '"$HOME"'
+    if path.startswith("~/"):
+        return '"$HOME"/' + q(path[2:])
+    return q(path)
+
+
 def tcp_port_open(host, port, timeout=0.6):
     try:
         with socket.create_connection((host, port), timeout=timeout):
@@ -252,15 +582,24 @@ def verify_device(session, host, tcp_timeout=1.5, ssh_timeout=5):
         return False, "empty host"
     if not tcp_port_open(host, session.port, timeout=tcp_timeout):
         return False, f"port {session.port} unreachable"
-    os_name = session.dev.get("os", "onion").lower()
+    prof = get_os_profile(session.dev)
+    os_name = prof["os"]
     if os_name == "onion":
         probe = "[ -d /mnt/SDCARD/.tmp_update ] && echo ONION_OK"
         token = "ONION_OK"
     elif os_name == "spruce":
         probe = "([ -d /mnt/SDCARD/spruce ] || [ -d /mnt/SDCARD/Roms ]) && [ ! -d /mnt/SDCARD/.tmp_update ] && echo SPRUCE_OK"
         token = "SPRUCE_OK"
+    elif os_name == "batocera":
+        probe = "[ -d /userdata/roms ] && [ -f /userdata/system/batocera.conf ] && echo BATOCERA_OK"
+        token = "BATOCERA_OK"
+    elif os_name == "bazzite":
+        roms_q = q_path(prof["roms_root"])
+        probe = f"([ -d {roms_q} ] || grep -qi bazzite /etc/os-release 2>/dev/null) && echo BAZZITE_OK"
+        token = "BAZZITE_OK"
     else:
-        probe = "[ -d /mnt/SDCARD/Roms ] && echo DEVICE_OK"
+        roms_q = q_path(prof["roms_root"])
+        probe = f"[ -d {roms_q} ] && echo DEVICE_OK"
         token = "DEVICE_OK"
     try:
         res = session.run(probe, host=host, connect_timeout=ssh_timeout, timeout=ssh_timeout + 4)
@@ -333,7 +672,6 @@ def get_local_subnets(last_host=""):
     except Exception:
         pass
 
-    # Deduplicate while preserving priority order
     seen = set()
     ordered = []
     for net in primary_subnets + secondary_subnets:
@@ -344,6 +682,19 @@ def get_local_subnets(last_host=""):
 
 
 def scan_for_device(session, device_name, last_host=""):
+    # Try mDNS defaults first for Batocera / Bazzite
+    os_name = session.dev.get("os", "").lower()
+    mdns_hints = []
+    if os_name == "batocera":
+        mdns_hints = ["batocera.local"]
+    elif os_name in ("bazzite", "emudeck"):
+        mdns_hints = ["bazzite.local"]
+    for hint in mdns_hints:
+        if hint != last_host:
+            ok, _ = verify_device(session, hint, tcp_timeout=1.0, ssh_timeout=4)
+            if ok:
+                return hint
+
     subnets, own_ips = get_local_subnets(last_host)
     if not subnets:
         return None
@@ -405,7 +756,7 @@ def resolve_host(cfg, device_name, dev, session, cli_ip=None):
             if cli_ip != saved_host:
                 dev["host"] = cli_ip
                 save_config(cfg)
-                print(f"SAVE  updated {device_name} IP to {cli_ip} in config.json")
+                print(f"SAVE  updated {device_name} host to {cli_ip} in config.json")
             return cli_ip
         print(f"FAIL  {cli_ip}: {err}")
         prefill = cli_ip
@@ -426,14 +777,14 @@ def resolve_host(cfg, device_name, dev, session, cli_ip=None):
             if found != saved_host:
                 dev["host"] = found
                 save_config(cfg)
-                print(f"SAVE  updated {device_name} IP to {found} in config.json")
+                print(f"SAVE  updated {device_name} host to {found} in config.json")
             return found
 
         print(f"MISS  {device_name} not found on local network.")
         prefill = saved_host
         first_msg = (
             f"Could not find {device_name} on the network.\n"
-            f"Make sure Wi-Fi and SSH are enabled, then enter its IP address:"
+            f"Make sure network and SSH are enabled, then enter its IP or hostname:"
         )
 
     msg = first_msg
@@ -447,11 +798,11 @@ def resolve_host(cfg, device_name, dev, session, cli_ip=None):
             if entered != saved_host:
                 dev["host"] = entered
                 save_config(cfg)
-                print(f"SAVE  updated {device_name} IP to {entered} in config.json")
+                print(f"SAVE  updated {device_name} host to {entered} in config.json")
             return entered
         print(f"FAIL  {entered}: {err}")
         prefill = entered
-        msg = f"Could not reach {device_name} at {entered} ({err}).\nTry another IP address:"
+        msg = f"Could not reach {device_name} at {entered} ({err}).\nTry another IP or hostname:"
 
 
 def clean_name(fn):
@@ -466,7 +817,87 @@ def clean_name(fn):
     return base + ext
 
 
-def pick_system(fn, systems_pick, device_name="Handheld"):
+def _file_md5(path):
+    h = hashlib.md5()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _bios_rel_path(category, canonical_name, os_name):
+    canonical_name = BIOS_FILENAME_OVERRIDES.get((os_name, canonical_name.lower()), canonical_name)
+    subdir = BIOS_CATEGORY_SUBDIR.get(category, {}).get(os_name, "")
+    return f"{subdir}/{canonical_name}" if subdir else canonical_name
+
+
+def detect_zipped_bios(zip_path, os_name):
+    """If zip_path is a BIOS archive that must remain zipped (e.g. neogeo.zip, naomi.zip),
+    return (rel_dest_path, note); otherwise return None."""
+    fn_lower = os.path.basename(zip_path).lower()
+    if fn_lower in ZIPPED_BIOS_FILES:
+        category, canonical = ZIPPED_BIOS_FILES[fn_lower]
+        return _bios_rel_path(category, canonical, os_name), "BIOS archive"
+    try:
+        if os.path.getsize(zip_path) <= BIOS_MD5_MAX_BYTES:
+            digest = _file_md5(zip_path)
+            if digest in BIOS_MD5_MAP and BIOS_MD5_MAP[digest][1].lower().endswith(".zip"):
+                category, canonical = BIOS_MD5_MAP[digest]
+                return _bios_rel_path(category, canonical, os_name), "BIOS archive (MD5)"
+    except OSError:
+        pass
+    return None
+
+
+def detect_bios(local_path, os_name):
+    """Detect if local_path is a BIOS file.
+    Returns (rel_dest_path_under_bios_root, note) or None."""
+    fn = os.path.basename(local_path)
+    fn_lower = fn.lower()
+    ext = os.path.splitext(fn_lower)[1]
+
+    # 1. Exact known BIOS filename
+    if fn_lower in KNOWN_BIOS_FILES:
+        category, canonical = KNOWN_BIOS_FILES[fn_lower]
+        return _bios_rel_path(category, canonical, os_name), "BIOS"
+
+    # 2. GameCube IPL.bin (disambiguate region by MD5 or parent folder name)
+    if fn_lower == "ipl.bin":
+        parent = os.path.basename(os.path.dirname(local_path)).upper()
+        region_cat = {"EUR": "gc_eur", "EU": "gc_eur", "JAP": "gc_jap", "JP": "gc_jap", "USA": "gc_usa", "US": "gc_usa"}.get(parent)
+        if not region_cat:
+            try:
+                digest = _file_md5(local_path)
+                if digest in BIOS_MD5_MAP:
+                    region_cat = BIOS_MD5_MAP[digest][0]
+            except OSError:
+                pass
+        return _bios_rel_path(region_cat or "gc_usa", "IPL.bin", os_name), "BIOS"
+
+    # 3. Pattern-based BIOS families (PS2 scph#####/ps2-*, Atari ST tos*.img, Amiga amiga-os-*.rom)
+    if re.match(r"^(scph-?\d{5}|ps2-).*\.(bin|rom|mec|nvm)$", fn_lower):
+        return _bios_rel_path("ps2", fn, os_name), "PS2 BIOS"
+    if re.match(r"^tos\d{3}[a-z]{0,2}\.img$", fn_lower):
+        return _bios_rel_path("flat", fn_lower, os_name), "Atari ST BIOS"
+    if re.match(r"^amiga-(os|ext)-.*\.rom$", fn_lower):
+        return _bios_rel_path("amiga", fn_lower, os_name), "Amiga BIOS"
+
+    # 4. MD5 fallback for renamed BIOS files (only small files with plausible BIOS extensions)
+    if ext in (".bin", ".rom", ".img", ".pce", ".sfc", ".ic1", ".dat", ".min", ".sms", ".gg"):
+        try:
+            size = os.path.getsize(local_path)
+            if 0 < size <= BIOS_MD5_MAX_BYTES:
+                digest = _file_md5(local_path)
+                if digest in BIOS_MD5_MAP:
+                    category, canonical = BIOS_MD5_MAP[digest]
+                    return _bios_rel_path(category, canonical, os_name), f"BIOS (MD5 -> {canonical})"
+        except OSError:
+            pass
+
+    return None
+
+
+def pick_system(fn, systems_pick, device_name="Handheld", uppercase_system=True):
     try:
         import tkinter as tk
         from tkinter import simpledialog
@@ -479,12 +910,15 @@ def pick_system(fn, systems_pick, device_name="Handheld"):
             parent=root,
         )
         root.destroy()
-        return (s or "").strip().upper() or None
+        val = (s or "").strip()
     except Exception:
         try:
-            return input(f"System folder for {fn} ({', '.join(systems_pick)}): ").strip().upper() or None
+            val = input(f"System folder for {fn} ({', '.join(systems_pick)}): ").strip()
         except EOFError:
             return None
+    if not val:
+        return None
+    return val.upper() if uppercase_system else val.lower()
 
 
 def parse_cue_references(cue_path):
@@ -539,10 +973,21 @@ def safe_extract_zip(zip_path, dest_dir):
     return sorted(extracted)
 
 
-def plan_from_paths(file_paths, ext_map, ambiguous, systems_pick, device_name, dry, is_zip_contents=False):
-    """Build transfer plan items: list of (local_path, sys_folder, remote_name, companions).
-    Each companion is (local_path, exact_remote_name).
-    Returns (plan, found_any_rom)."""
+def plan_from_paths(file_paths, prof, device_name, dry, is_zip_contents=False):
+    """Build transfer plan items: list of dicts with keys:
+      kind: 'rom' | 'bios'
+      local_path: str
+      dest_sub: system folder (for rom) or relative path under bios_root (for bios)
+      remote_name: target filename
+      companions: list of (local_path, exact_remote_name)
+      note: optional string
+    Returns (plan, found_any_known)."""
+    os_name = prof["os"]
+    ext_map = prof["ext_map"]
+    ambiguous = prof["ambiguous"]
+    systems_pick = prof["systems_pick"]
+    uppercase_sys = prof["uppercase_system"]
+
     plan = []
     claimed = set()
     found_any = False
@@ -551,15 +996,22 @@ def plan_from_paths(file_paths, ext_map, ambiguous, systems_pick, device_name, d
     cue_files = [p for p in file_paths if os.path.splitext(p)[1].lower() == ".cue"]
     for p in cue_files:
         fn = os.path.basename(p)
-        sysf = ext_map.get("cue", "PS")
+        sysf = ext_map.get("cue", "PS" if uppercase_sys else "psx")
         companions = parse_cue_references(p)
         for comp_path, _ in companions:
             claimed.add(os.path.normcase(os.path.abspath(comp_path)))
         claimed.add(os.path.normcase(os.path.abspath(p)))
         found_any = True
-        plan.append((p, sysf, clean_name(fn), companions))
+        plan.append({
+            "kind": "rom",
+            "local_path": p,
+            "dest_sub": sysf,
+            "remote_name": clean_name(fn),
+            "companions": companions,
+            "note": "",
+        })
 
-    # Pass 2: all other unclaimed files
+    # Pass 2: all other unclaimed files (check BIOS before ROM extensions)
     for p in file_paths:
         norm = os.path.normcase(os.path.abspath(p))
         if norm in claimed:
@@ -567,14 +1019,45 @@ def plan_from_paths(file_paths, ext_map, ambiguous, systems_pick, device_name, d
         fn = os.path.basename(p)
         if fn.lower() in JUNK_NAMES:
             continue
+
+        # Nested zipped BIOS inside a pack (e.g. neogeo.zip inside a BIOS pack zip)
         ext = os.path.splitext(fn)[1].lstrip(".").lower()
+        if ext == "zip":
+            zb = detect_zipped_bios(p, os_name)
+            if zb:
+                rel_dest, note = zb
+                found_any = True
+                plan.append({
+                    "kind": "bios",
+                    "local_path": p,
+                    "dest_sub": rel_dest,
+                    "remote_name": os.path.basename(rel_dest),
+                    "companions": [],
+                    "note": note,
+                })
+                continue
+
+        bios_hit = detect_bios(p, os_name)
+        if bios_hit:
+            rel_dest, note = bios_hit
+            found_any = True
+            plan.append({
+                "kind": "bios",
+                "local_path": p,
+                "dest_sub": rel_dest,
+                "remote_name": os.path.basename(rel_dest),
+                "companions": [],
+                "note": note,
+            })
+            continue
+
         sysf = ext_map.get(ext)
         if sysf is None:
             if is_zip_contents:
                 # Inside a zip, only extract disc images (.chd/.iso) if ambiguous; ignore .bin/.txt/etc.
                 if ext in EXTRACTABLE_DISC_EXT and ext in ambiguous:
                     found_any = True
-                    sysf = pick_system(fn, systems_pick, device_name) if not dry else "?"
+                    sysf = pick_system(fn, systems_pick, device_name, uppercase_sys) if not dry else "?"
                     if not sysf:
                         print(f"SKIP  {fn}  (no system selected)")
                         continue
@@ -582,17 +1065,29 @@ def plan_from_paths(file_paths, ext_map, ambiguous, systems_pick, device_name, d
                     continue
             else:
                 if ext in ambiguous:
-                    sysf = pick_system(fn, systems_pick, device_name) if not dry else "?"
+                    sysf = pick_system(fn, systems_pick, device_name, uppercase_sys) if not dry else "?"
                 if not sysf:
                     print(f"SKIP  {fn}  (unknown extension .{ext})")
                     continue
         else:
             found_any = True
-        plan.append((p, sysf, clean_name(fn), []))
+
+        plan.append({
+            "kind": "rom",
+            "local_path": p,
+            "dest_sub": sysf,
+            "remote_name": clean_name(fn),
+            "companions": [],
+            "note": "",
+        })
     return plan, found_any
 
 
-def build_plan(input_args, ext_map, ambiguous, systems_pick, device_name, dry, tmp_root):
+def build_plan(input_args, prof, device_name, dry, tmp_root):
+    os_name = prof["os"]
+    systems_pick = prof["systems_pick"]
+    uppercase_sys = prof["uppercase_system"]
+
     raw_files = []
     for a in input_args:
         if os.path.isdir(a):
@@ -613,6 +1108,20 @@ def build_plan(input_args, ext_map, ambiguous, systems_pick, device_name, dry, t
         fn = os.path.basename(p)
         ext = os.path.splitext(fn)[1].lstrip(".").lower()
         if ext == "zip":
+            # Keep zipped BIOS archives (neogeo.zip, naomi.zip, awbios.zip, ...) intact!
+            zb = detect_zipped_bios(p, os_name)
+            if zb:
+                rel_dest, note = zb
+                plan.append({
+                    "kind": "bios",
+                    "local_path": p,
+                    "dest_sub": rel_dest,
+                    "remote_name": os.path.basename(rel_dest),
+                    "companions": [],
+                    "note": note,
+                })
+                continue
+
             zip_dir = os.path.join(tmp_root, f"zip_{zip_idx}")
             zip_idx += 1
             try:
@@ -621,16 +1130,30 @@ def build_plan(input_args, ext_map, ambiguous, systems_pick, device_name, dry, t
                 print(f"SKIP  {fn}  (invalid zip: {exc})")
                 continue
             zip_plan, found_any = plan_from_paths(
-                extracted, ext_map, ambiguous, systems_pick, device_name, dry, is_zip_contents=True
+                extracted, prof, device_name, dry, is_zip_contents=True
             )
             if zip_plan:
-                print(f"UNZIP {fn}  ->  {len(zip_plan)} ROM(s)")
+                rom_n = sum(1 for item in zip_plan if item["kind"] == "rom")
+                bios_n = sum(1 for item in zip_plan if item["kind"] == "bios")
+                parts = []
+                if rom_n:
+                    parts.append(f"{rom_n} ROM(s)")
+                if bios_n:
+                    parts.append(f"{bios_n} BIOS file(s)")
+                print(f"UNZIP {fn}  ->  {', '.join(parts)}")
                 plan.extend(zip_plan)
             elif not found_any:
-                # No recognized console ROMs inside (e.g., Arcade / FBNeo / NeoGeo) -> keep zip intact
-                sysf = pick_system(fn, systems_pick, device_name) if not dry else "?"
+                # No recognized console ROMs or BIOSes inside (e.g., Arcade / FBNeo) -> keep zip intact
+                sysf = pick_system(fn, systems_pick, device_name, uppercase_sys) if not dry else "?"
                 if sysf:
-                    plan.append((p, sysf, clean_name(fn), []))
+                    plan.append({
+                        "kind": "rom",
+                        "local_path": p,
+                        "dest_sub": sysf,
+                        "remote_name": clean_name(fn),
+                        "companions": [],
+                        "note": "",
+                    })
                 else:
                     print(f"SKIP  {fn}  (no system selected)")
         else:
@@ -638,7 +1161,7 @@ def build_plan(input_args, ext_map, ambiguous, systems_pick, device_name, dry, t
 
     if loose_files:
         loose_plan, _ = plan_from_paths(
-            loose_files, ext_map, ambiguous, systems_pick, device_name, dry, is_zip_contents=False
+            loose_files, prof, device_name, dry, is_zip_contents=False
         )
         plan.extend(loose_plan)
     return plan
@@ -646,14 +1169,14 @@ def build_plan(input_args, ext_map, ambiguous, systems_pick, device_name, dry, t
 
 def send_single_file(session, local_path, dest_path, display_name):
     size = os.path.getsize(local_path)
-    print(f"SEND  {display_name}  ({size / 1048576:.1f} MB) ...", flush=True)
+    print(f"SEND  {display_name}  ({size / 1048576:.2f} MB) ...", flush=True)
     with open(local_path, "rb") as fh:
-        res = session.run(f"cat > {q(dest_path)}", stdin=fh)
+        res = session.run(f"cat > {q_path(dest_path)}", stdin=fh)
     if res.returncode != 0:
         err = (res.stderr or "").strip()
         print(f"  FAILED upload ({err or 'ssh error'})")
         return False
-    got = session.run(f"wc -c < {q(dest_path)}").stdout.strip()
+    got = session.run(f"wc -c < {q_path(dest_path)}").stdout.strip()
     if got != str(size):
         print(f"  FAILED size check (device has {got}, expected {size})")
         return False
@@ -682,16 +1205,17 @@ def fetch_libretro_boxart(sysf, stem):
     return None
 
 
-def post_process_onion(session, done):
-    for s in sorted({s for s, _ in done}):
+def post_process_onion(session, prof, done_roms):
+    roms_root = prof["roms_root"]
+    for s in sorted({s for s, _ in done_roms}):
         print(f"ART   scraping {s} ...", flush=True)
-        for s2, n in done:
+        for s2, n in done_roms:
             if s2 != s:
                 continue
             stem = os.path.splitext(n)[0]
             cmd = (
                 f"sh /mnt/SDCARD/.tmp_update/script/scraper/scrap_retroarch.sh {s} {q(stem)}; "
-                f"[ -f {q(ROMS + '/' + s + '/Imgs/' + stem + '.png')} ] || "
+                f"[ -f {q(roms_root + '/' + s + '/Imgs/' + stem + '.png')} ] || "
                 f"sh /mnt/SDCARD/.tmp_update/script/scraper/scrap_launchbox.sh {s} {q(stem)}"
             )
             out = session.run(cmd).stdout
@@ -707,17 +1231,18 @@ def post_process_onion(session, done):
     print("Done. Game lists refreshed - re-enter the console menu on the Miyoo to see new games.")
 
 
-def post_process_spruce(session, done):
-    for s in sorted({s for s, _ in done}):
+def post_process_spruce(session, prof, done_roms):
+    roms_root = prof["roms_root"]
+    for s in sorted({s for s, _ in done_roms}):
         print(f"ART   scraping {s} ...", flush=True)
-        imgs_dir = f"{ROMS}/{s}/Imgs"
+        imgs_dir = f"{roms_root}/{s}/Imgs"
         created_dir = False
-        for s2, n in done:
+        for s2, n in done_roms:
             if s2 != s:
                 continue
             stem = os.path.splitext(n)[0]
             img_dest = f"{imgs_dir}/{stem}.png"
-            if session.run(f"[ -f {q(img_dest)} ]").returncode == 0:
+            if session.run(f"[ -f {q_path(img_dest)} ]").returncode == 0:
                 print(f"  art OK   {stem} (already exists)")
                 continue
             png = fetch_libretro_boxart(s, stem)
@@ -725,9 +1250,9 @@ def post_process_spruce(session, done):
                 print(f"  no art found  {stem}")
                 continue
             if not created_dir:
-                session.run(f"mkdir -p {q(imgs_dir)}")
+                session.run(f"mkdir -p {q_path(imgs_dir)}")
                 created_dir = True
-            res = session.run(f"cat > {q(img_dest)}", input_bytes=png)
+            res = session.run(f"cat > {q_path(img_dest)}", input_bytes=png)
             if res.returncode == 0:
                 print(f"  art OK   {stem}")
             else:
@@ -736,14 +1261,53 @@ def post_process_spruce(session, done):
     print("Done. Cache cleared - re-enter the console menu (or Refresh ROMs) on the TrimUI to see new games.")
 
 
+def post_process_batocera(session, prof, done_roms):
+    roms_root = prof["roms_root"]
+    for s in sorted({s for s, _ in done_roms}):
+        print(f"ART   scraping {s} ...", flush=True)
+        imgs_dir = f"{roms_root}/{s}/images"
+        created_dir = False
+        for s2, n in done_roms:
+            if s2 != s:
+                continue
+            stem = os.path.splitext(n)[0]
+            img_dest = f"{imgs_dir}/{stem}-image.png"
+            if session.run(f"[ -f {q_path(img_dest)} ]").returncode == 0:
+                print(f"  art OK   {stem} (already exists)")
+                continue
+            png = fetch_libretro_boxart(s, stem)
+            if not png:
+                print(f"  no art found  {stem}")
+                continue
+            if not created_dir:
+                session.run(f"mkdir -p {q_path(imgs_dir)}")
+                created_dir = True
+            res = session.run(f"cat > {q_path(img_dest)}", input_bytes=png)
+            if res.returncode == 0:
+                print(f"  art OK   {stem}")
+            else:
+                print(f"  no art found  {stem} (upload failed)")
+    # Trigger EmulationStation gamelist reload if ES web server is listening
+    res = session.run("sync; curl -sf http://127.0.0.1:1234/reloadgames >/dev/null 2>&1 && echo RELOADED || true")
+    if "RELOADED" in res.stdout:
+        print("Done. Batocera EmulationStation game list reloaded automatically.")
+    else:
+        print("Done. Press Start -> Game Settings -> Update Games Lists on Batocera to see new games.")
+
+
+def post_process_bazzite(session, prof, done_roms):
+    session.run("sync")
+    print("Done. Launch ES-DE or run Steam ROM Manager on Bazzite to see new games.")
+
+
 def parse_args(argv):
     parser = argparse.ArgumentParser(
-        description="Send ROMs or ZIP archives to a Miyoo (OnionOS) or TrimUI (SpruceOS) handheld."
+        description="Send ROMs, BIOS files, or ZIP archives to retro gaming devices."
     )
-    parser.add_argument("--device", "-d", help="Device profile name from config.json (e.g. Miyoo, TrimUI)")
-    parser.add_argument("--ip", help="Override target IP address for this run (saved if verified)")
+    parser.add_argument("--device", "-d", help="Device profile name from config.json (e.g. Miyoo, TrimUI, Batocera)")
+    parser.add_argument("--ip", help="Override target IP/hostname for this run (saved if verified)")
     parser.add_argument("--dry-run", action="store_true", help="Show planned transfers without connecting")
-    parser.add_argument("files", nargs="*", help="ROM files, .zip archives, or folders to send")
+    parser.add_argument("files", nargs="*", help="ROM files, BIOS files, .zip archives, or folders to send")
     return parser.parse_args(argv)
 
 
@@ -751,20 +1315,29 @@ def main():
     args = parse_args(sys.argv[1:])
     cfg = load_config()
     device_name, dev = select_device(cfg, args.device)
-    os_name, ext_map, ambiguous, systems_pick = get_os_profile(dev)
+    prof = get_os_profile(dev)
+    os_name = prof["os"]
+    roms_root = prof["roms_root"]
+    bios_root = prof["bios_root"]
+    emu_root = prof["emu_root"]
 
     if not args.files:
         print(f"No files provided for {device_name} ({os_name}).")
         return
 
     with tempfile.TemporaryDirectory(prefix="handheld_send_") as tmp_root:
-        plan = build_plan(
-            args.files, ext_map, ambiguous, systems_pick, device_name, args.dry_run, tmp_root
-        )
-        for p, s, n, companions in plan:
-            print(f"PLAN  [{device_name}] {os.path.basename(p)}  ->  Roms/{s}/{n}")
-            for _, comp_name in companions:
-                print(f"      + {comp_name}  ->  Roms/{s}/{comp_name}")
+        plan = build_plan(args.files, prof, device_name, args.dry_run, tmp_root)
+        for item in plan:
+            p = item["local_path"]
+            note = f"  [{item['note']}]" if item["note"] else ""
+            if item["kind"] == "bios":
+                print(f"PLAN  [{device_name}] {os.path.basename(p)}  ->  BIOS/{item['dest_sub']}{note}")
+            else:
+                s = item["dest_sub"]
+                n = item["remote_name"]
+                print(f"PLAN  [{device_name}] {os.path.basename(p)}  ->  Roms/{s}/{n}{note}")
+                for _, comp_name in item["companions"]:
+                    print(f"      + {comp_name}  ->  Roms/{s}/{comp_name}")
         if args.dry_run or not plan:
             return
 
@@ -776,33 +1349,55 @@ def main():
                 return
             session.host = host
 
-            done = []
-            for p, s, n, companions in plan:
-                if os_name == "spruce":
-                    check_cmd = f"[ -d {q(EMU + '/' + s)} ] || [ -d {q(ROMS + '/' + s)} ]"
-                else:
-                    check_cmd = f"[ -d {q(EMU + '/' + s)} ]"
-                if session.run(check_cmd).returncode != 0:
-                    print(f"SKIP  {n}: emulator '{s}' not installed on {device_name}")
+            done_roms = []
+            done_bios = []
+            for item in plan:
+                p = item["local_path"]
+                if item["kind"] == "bios":
+                    dest = f"{bios_root}/{item['dest_sub']}"
+                    dest_dir = dest.rsplit("/", 1)[0]
+                    session.run(f"mkdir -p {q_path(dest_dir)}")
+                    if send_single_file(session, p, dest, f"BIOS/{item['dest_sub']}"):
+                        done_bios.append(item["dest_sub"])
                     continue
-                session.run(f"mkdir -p {q(ROMS + '/' + s)}")
+
+                s = item["dest_sub"]
+                n = item["remote_name"]
+                companions = item["companions"]
+                if emu_root:
+                    if os_name == "spruce":
+                        check_cmd = f"[ -d {q_path(emu_root + '/' + s)} ] || [ -d {q_path(roms_root + '/' + s)} ]"
+                    else:
+                        check_cmd = f"[ -d {q_path(emu_root + '/' + s)} ]"
+                    if session.run(check_cmd).returncode != 0:
+                        print(f"SKIP  {n}: emulator '{s}' not installed on {device_name}")
+                        continue
+                session.run(f"mkdir -p {q_path(roms_root + '/' + s)}")
 
                 companions_ok = True
                 for comp_path, comp_name in companions:
-                    if not send_single_file(session, comp_path, f"{ROMS}/{s}/{comp_name}", comp_name):
+                    if not send_single_file(session, comp_path, f"{roms_root}/{s}/{comp_name}", comp_name):
                         companions_ok = False
                         break
                 if not companions_ok:
                     continue
 
-                if send_single_file(session, p, f"{ROMS}/{s}/{n}", n):
-                    done.append((s, n))
+                if send_single_file(session, p, f"{roms_root}/{s}/{n}", n):
+                    done_roms.append((s, n))
 
-            if done:
+            if done_bios:
+                session.run("sync")
+                print(f"BIOS  installed {len(done_bios)} BIOS file(s) to {bios_root}.")
+
+            if done_roms:
                 if os_name == "spruce":
-                    post_process_spruce(session, done)
+                    post_process_spruce(session, prof, done_roms)
+                elif os_name == "batocera":
+                    post_process_batocera(session, prof, done_roms)
+                elif os_name == "bazzite":
+                    post_process_bazzite(session, prof, done_roms)
                 else:
-                    post_process_onion(session, done)
+                    post_process_onion(session, prof, done_roms)
         finally:
             session.cleanup()
 
