@@ -1203,24 +1203,58 @@ def send_single_file(session, local_path, dest_path, display_name):
     return True
 
 
+def _boxart_candidate_stems(stem):
+    """Generate ordered candidate thumbnail stems (exact first, then revision/disc/region fallbacks)."""
+    cands = [stem]
+    # Strip revision/disc tags like (Rev 1), (Rev A), (v1.1), (Disc 1)
+    for pat in (
+        r"\s*\((?:Rev\s*\w+|v\d+(?:\.\d+)*)\)",
+        r"\s*\(Disc\s*\d+\)",
+    ):
+        for base in list(cands):
+            stripped = re.sub(pat, "", base, flags=re.IGNORECASE).strip()
+            if stripped and stripped not in cands:
+                cands.append(stripped)
+    # If (USA, Europe), also try (USA)
+    for base in list(cands):
+        if "(USA, Europe)" in base:
+            alt = base.replace("(USA, Europe)", "(USA)")
+            if alt not in cands:
+                cands.append(alt)
+    # If no parenthesized region tag, try common regions
+    if "(" not in stem:
+        for reg in ("(USA)", "(USA, Europe)", "(World)", "(Europe)"):
+            alt = f"{stem} {reg}"
+            if alt not in cands:
+                cands.append(alt)
+    return cands
+
+
 def fetch_libretro_boxart(sysf, stem):
     systems = LIBRETRO_SYSTEMS.get(sysf.upper(), [])
     if not systems:
         return None
-    sanitized = re.sub(r'[&*/:`<>?\\|]', "_", stem)
-    enc_game = urllib.parse.quote(sanitized + ".png", safe="")
-    for lib_sys in systems:
-        enc_sys = urllib.parse.quote(lib_sys, safe="")
-        url = f"https://thumbnails.libretro.com/{enc_sys}/Named_Boxarts/{enc_game}"
-        req = urllib.request.Request(url, headers={"User-Agent": "SendToRetroHandheld/1.0"})
-        try:
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                if resp.status == 200:
-                    data = resp.read()
-                    if data.startswith(b"\x89PNG"):
-                        return data
-        except (urllib.error.URLError, OSError):
-            continue
+    stems = _boxart_candidate_stems(stem)
+    for cand in stems:
+        sanitized = re.sub(r'[&*/:`<>?\\|"]', "_", cand)
+        enc_game = urllib.parse.quote(sanitized + ".png", safe="()!'-,.")
+        for lib_sys in systems:
+            gh_repo = urllib.parse.quote(lib_sys.replace(" ", "_"), safe="-_.")
+            cdn_sys = urllib.parse.quote(lib_sys, safe="-_.")
+            urls = (
+                f"https://raw.githubusercontent.com/libretro-thumbnails/{gh_repo}/master/Named_Boxarts/{enc_game}",
+                f"https://thumbnails.libretro.com/{cdn_sys}/Named_Boxarts/{enc_game}",
+            )
+            for url in urls:
+                req = urllib.request.Request(url, headers={"User-Agent": "SendToRetroHandheld/1.0"})
+                try:
+                    with urllib.request.urlopen(req, timeout=10) as resp:
+                        if resp.status == 200:
+                            data = resp.read()
+                            if data.startswith(b"\x89PNG"):
+                                return data
+                except (urllib.error.URLError, OSError):
+                    continue
     return None
 
 
@@ -1228,18 +1262,29 @@ def post_process_onion(session, prof, done_roms):
     roms_root = prof["roms_root"]
     for s in sorted({s for s, _ in done_roms}):
         print(f"ART   scraping {s} ...", flush=True)
+        imgs_dir = f"{roms_root}/{s}/Imgs"
+        created_dir = False
         for s2, n in done_roms:
             if s2 != s:
                 continue
             stem = os.path.splitext(n)[0]
+            img_dest = f"{imgs_dir}/{stem}.png"
             cmd = (
                 f"sh /mnt/SDCARD/.tmp_update/script/scraper/scrap_retroarch.sh {s} {q(stem)}; "
-                f"[ -f {q(roms_root + '/' + s + '/Imgs/' + stem + '.png')} ] || "
+                f"[ -f {q(img_dest)} ] || "
                 f"sh /mnt/SDCARD/.tmp_update/script/scraper/scrap_launchbox.sh {s} {q(stem)}"
             )
             out = session.run(cmd).stdout
             out = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", out)
             got = "Scraped" in out or "already" in out
+            if not got and session.run(f"[ -f {q(img_dest)} ]").returncode != 0:
+                png = fetch_libretro_boxart(s, stem)
+                if png:
+                    if not created_dir:
+                        session.run(f"mkdir -p {q(imgs_dir)}")
+                        created_dir = True
+                    if session.run(f"cat > {q(img_dest)}", input_bytes=png).returncode == 0:
+                        got = True
             print(f"  {'art OK ' if got else 'no art found'}  {stem}")
     session.run(
         "sh /mnt/SDCARD/.tmp_update/script/miyoogamelist_gen.sh; "
