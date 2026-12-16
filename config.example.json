@@ -1,0 +1,19 @@
+{
+  "default_device": "Miyoo",
+  "devices": {
+    "Miyoo": {
+      "os": "onion",
+      "host": "",
+      "port": 22,
+      "user": "onion",
+      "password": "onion"
+    },
+    "TrimUI": {
+      "os": "spruce",
+      "host": "",
+      "port": 22,
+      "user": "spruce",
+      "password": "happygaming"
+    }
+  }
+}
