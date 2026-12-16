@@ -102,7 +102,7 @@ OS_PROFILES = {
     "bazzite": {
         "roms_root": "~/retrodeck/roms",
         "bios_root": "~/retrodeck/bios",
-        "media_root": "~/retrodeck/downloaded_media",
+        "media_root": "~/retrodeck/ES-DE/downloaded_media",
         "emu_root": None,
         "ext_map": {**ES_BASE_EXT, "rvz": "gc", "gcz": "gc", "gcm": "gc"},
         "ambiguous": {"zip", "7z", "iso", "bin", "img", "chd"},
