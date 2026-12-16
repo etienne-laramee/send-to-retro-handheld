@@ -100,8 +100,23 @@ OS_PROFILES = {
         "uppercase_system": False,
     },
     "bazzite": {
+        "roms_root": "~/retrodeck/roms",
+        "bios_root": "~/retrodeck/bios",
+        "media_root": "~/retrodeck/downloaded_media",
+        "emu_root": None,
+        "ext_map": {**ES_BASE_EXT, "rvz": "gc", "gcz": "gc", "gcm": "gc"},
+        "ambiguous": {"zip", "7z", "iso", "bin", "img", "chd"},
+        "systems_pick": [
+            "snes", "nes", "gb", "gbc", "gba", "nds", "3ds", "n64", "gc", "wii", "switch",
+            "megadrive", "mastersystem", "gamegear", "segacd", "saturn", "dreamcast",
+            "psx", "ps2", "psp", "pcengine", "neogeo", "arcade", "fbneo", "3do", "dos",
+        ],
+        "uppercase_system": False,
+    },
+    "emudeck": {
         "roms_root": "~/Emulation/roms",
         "bios_root": "~/Emulation/bios",
+        "media_root": None,
         "emu_root": None,
         "ext_map": {**ES_BASE_EXT, "rvz": "gc", "gcz": "gc", "gcm": "gc"},
         "ambiguous": {"zip", "7z", "iso", "bin", "img", "chd"},
@@ -113,7 +128,7 @@ OS_PROFILES = {
         "uppercase_system": False,
     },
 }
-OS_PROFILES["emudeck"] = OS_PROFILES["bazzite"]
+OS_PROFILES["retrodeck"] = OS_PROFILES["bazzite"]
 
 # Disc formats that cannot run zipped even when system is ambiguous on multi-disc devices
 EXTRACTABLE_DISC_EXT = {"chd", "iso"}
@@ -454,15 +469,19 @@ def select_device(cfg, requested_name):
 
 def get_os_profile(dev):
     os_name = dev.get("os", "onion").lower()
-    canonical_os = "bazzite" if os_name == "emudeck" else os_name
-    prof = OS_PROFILES.get(canonical_os, OS_PROFILES["onion"])
+    canonical_os = "bazzite" if os_name in ("retrodeck", "emudeck") else os_name
+    prof = OS_PROFILES.get(os_name, OS_PROFILES.get(canonical_os, OS_PROFILES["onion"]))
     roms_root = (dev.get("roms_dir") or prof["roms_root"]).rstrip("/")
     bios_root = (dev.get("bios_dir") or prof["bios_root"]).rstrip("/")
+    media_root = prof.get("media_root")
+    if media_root:
+        media_root = media_root.rstrip("/")
     emu_root = prof["emu_root"].rstrip("/") if prof["emu_root"] else None
     return {
         "os": canonical_os,
         "roms_root": roms_root,
         "bios_root": bios_root,
+        "media_root": media_root,
         "emu_root": emu_root,
         "ext_map": dict(prof["ext_map"]),
         "ambiguous": set(prof["ambiguous"]),
@@ -1296,8 +1315,34 @@ def post_process_batocera(session, prof, done_roms):
 
 
 def post_process_bazzite(session, prof, done_roms):
+    media_root = prof.get("media_root")
+    if media_root:
+        for s in sorted({s for s, _ in done_roms}):
+            print(f"ART   scraping {s} ...", flush=True)
+            covers_dir = f"{media_root}/{s}/covers"
+            created_dir = False
+            for s2, n in done_roms:
+                if s2 != s:
+                    continue
+                stem = os.path.splitext(n)[0]
+                img_dest = f"{covers_dir}/{stem}.png"
+                if session.run(f"[ -f {q_path(img_dest)} ]").returncode == 0:
+                    print(f"  art OK   {stem} (already exists)")
+                    continue
+                png = fetch_libretro_boxart(s, stem)
+                if not png:
+                    print(f"  no art found  {stem}")
+                    continue
+                if not created_dir:
+                    session.run(f"mkdir -p {q_path(covers_dir)}")
+                    created_dir = True
+                res = session.run(f"cat > {q_path(img_dest)}", input_bytes=png)
+                if res.returncode == 0:
+                    print(f"  art OK   {stem}")
+                else:
+                    print(f"  no art found  {stem} (upload failed)")
     session.run("sync")
-    print("Done. Launch ES-DE or run Steam ROM Manager on Bazzite to see new games.")
+    print("Done. Launch RetroDECK on Bazzite to see new games.")
 
 
 def parse_args(argv):

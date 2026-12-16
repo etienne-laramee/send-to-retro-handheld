@@ -1,8 +1,8 @@
 # Send to Retro Handheld
 
-Right-click any ROM file, BIOS file, `.zip` archive, or folder on Windows (`Send to -> Miyoo` / `Send to -> TrimUI` / `Send to -> Batocera`) to automatically extract, sort by console, dispatch BIOS files, clean ROM filenames, upload over Wi-Fi/SSH, scrape box art, and refresh game lists.
+Right-click any ROM file, BIOS file, `.zip` archive, or folder on Windows (`Send to -> Miyoo` / `Send to -> TrimUI` / `Send to -> Bazzite`) to automatically extract, sort by console, dispatch BIOS files, clean ROM filenames, upload over Wi-Fi/SSH, scrape box art, and refresh game lists.
 
-Supports **Miyoo Mini Plus (OnionOS)**, **TrimUI Smart Pro S (SpruceOS)**, **Batocera**, and **Bazzite (EmuDeck)** out of the box, with zero external Python dependencies (stdlib only).
+Supports **Miyoo Mini Plus (OnionOS)**, **TrimUI Smart Pro S (SpruceOS)**, **Bazzite (RetroDECK / EmuDeck)**, and **Batocera** out of the box, with zero external Python dependencies (stdlib only).
 
 ## Features
 

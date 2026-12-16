@@ -15,12 +15,12 @@
       "user": "spruce",
       "password": "happygaming"
     },
-    "Batocera": {
-      "os": "batocera",
-      "host": "batocera.local",
+    "Bazzite": {
+      "os": "bazzite",
+      "host": "bazzite.local",
       "port": 22,
-      "user": "root",
-      "password": "linux"
+      "user": "bazzite",
+      "password": ""
     }
   }
 }
