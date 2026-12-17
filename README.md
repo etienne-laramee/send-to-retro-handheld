@@ -16,8 +16,8 @@ Supports **Miyoo Mini Plus (OnionOS)**, **TrimUI Smart Pro S (SpruceOS)**, **Baz
   - Detects standard BIOS files by filename, regex family (e.g. PS2 `scph#####`/`ps2-*`, Atari ST `tos*.img`, Amiga Kickstarts), or verified MD5 hash (even if renamed).
   - Keeps zipped BIOS archives (`neogeo.zip`, `naomi.zip`, `awbios.zip`, etc.) intact while unpacking multi-BIOS `.zip` packs (and mixed ROM + BIOS packs).
   - Routes each BIOS to its OS-specific folder and subfolder (e.g. `/userdata/bios/dc/dc_boot.bin`, `/userdata/bios/ps2/...`, `/userdata/bios/GC/USA/IPL.bin`, `/mnt/SDCARD/BIOS/...`), preserving exact case-sensitive filenames and skipping ROM box-art scraping.
-- **ROM & ZIP Handling**:
-  - Automatically extracts `.zip` archives into a temporary folder (leaving your original `.zip` untouched), searching subfolders and ignoring junk files (`.txt`, `.nfo`, `__MACOSX`).
+- **ROM, ZIP & 7z Handling**:
+  - Automatically extracts `.zip` and `.7z` archives into a temporary folder (leaving your original archive untouched; `.7z` uses `7z` or Windows' built-in `tar`), searching subfolders and ignoring junk files (`.txt`, `.nfo`, `__MACOSX`).
   - Keeps PlayStation `.cue` files paired with their referenced `.bin` tracks intact.
   - Leaves Arcade / FBNeo / NeoGeo `.zip` ROMsets unextracted and prompts for the target system folder.
   - Cleans ROM filenames (`(U)` → `(USA)`, strips `[!]`/`[b1]` tags).

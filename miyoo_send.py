@@ -50,7 +50,7 @@ ES_BASE_EXT = {
     "z64": "n64", "n64": "n64", "v64": "n64",
     "cso": "psp", "cdi": "dreamcast", "gdi": "dreamcast",
     "rvz": "gamecube", "gcz": "gamecube", "gcm": "gamecube",
-    "wbfs": "wii", "wad": "wii",
+    "wbfs": "wii", "wad": "wii", "ciso": "wii", "wia": "wii",
     "3ds": "3ds", "cci": "3ds", "cia": "3ds",
     "nsp": "switch", "xci": "switch",
     "cue": "psx", "pbp": "psx",
@@ -970,6 +970,67 @@ def parse_cue_references(cue_path):
     return refs
 
 
+def safe_extract_7z(archive_path, dest_dir):
+    """Extract a .7z archive using 7z/7za if installed, otherwise Windows/system bsdtar."""
+    dest_real = os.path.realpath(dest_dir)
+    os.makedirs(dest_real, exist_ok=True)
+    sevenzip = shutil.which("7z") or shutil.which("7za")
+    tar_bin = shutil.which("tar")
+    if sevenzip:
+        res = subprocess.run(
+            [sevenzip, "x", "-y", f"-o{dest_real}", archive_path],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            errors="replace",
+        )
+        if res.returncode != 0:
+            err = (res.stderr or res.stdout or "7z extraction failed").strip().splitlines()[-1]
+            raise OSError(err)
+    elif tar_bin:
+        # Check archive listing first to reject path traversal entries
+        lst = subprocess.run(
+            [tar_bin, "-tf", archive_path],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            errors="replace",
+        )
+        if lst.returncode != 0:
+            err = (lst.stderr or lst.stdout or "invalid 7z archive").strip().splitlines()[-1]
+            raise OSError(err)
+        for line in lst.stdout.splitlines():
+            entry = line.strip()
+            if not entry:
+                continue
+            parts = [p for p in re.split(r"[\\/]+", entry) if p and p != "."]
+            if entry.startswith(("/", "\\")) or any(p == ".." for p in parts) or (parts and ":" in parts[0]):
+                raise OSError(f"unsafe path in archive: {entry}")
+        res = subprocess.run(
+            [tar_bin, "-xf", archive_path, "-C", dest_real],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            errors="replace",
+        )
+        if res.returncode != 0:
+            err = (res.stderr or res.stdout or "tar 7z extraction failed").strip().splitlines()[-1]
+            raise OSError(err)
+    else:
+        raise OSError("neither 7z nor tar found on PATH")
+
+    extracted = []
+    for root, dirs, fns in os.walk(dest_real):
+        dirs[:] = sorted(d for d in dirs if d != "__MACOSX")
+        for fn in sorted(fns):
+            if fn.lower() in JUNK_NAMES:
+                continue
+            full = os.path.realpath(os.path.join(root, fn))
+            if os.path.commonpath([dest_real, full]) == dest_real:
+                extracted.append(full)
+    return sorted(extracted)
+
+
 def safe_extract_zip(zip_path, dest_dir):
     extracted = []
     dest_real = os.path.realpath(dest_dir)
@@ -1126,27 +1187,28 @@ def build_plan(input_args, prof, device_name, dry, tmp_root):
     for p in raw_files:
         fn = os.path.basename(p)
         ext = os.path.splitext(fn)[1].lstrip(".").lower()
-        if ext == "zip":
+        if ext in ("zip", "7z"):
             # Keep zipped BIOS archives (neogeo.zip, naomi.zip, awbios.zip, ...) intact!
-            zb = detect_zipped_bios(p, os_name)
-            if zb:
-                rel_dest, note = zb
-                plan.append({
-                    "kind": "bios",
-                    "local_path": p,
-                    "dest_sub": rel_dest,
-                    "remote_name": os.path.basename(rel_dest),
-                    "companions": [],
-                    "note": note,
-                })
-                continue
+            if ext == "zip":
+                zb = detect_zipped_bios(p, os_name)
+                if zb:
+                    rel_dest, note = zb
+                    plan.append({
+                        "kind": "bios",
+                        "local_path": p,
+                        "dest_sub": rel_dest,
+                        "remote_name": os.path.basename(rel_dest),
+                        "companions": [],
+                        "note": note,
+                    })
+                    continue
 
-            zip_dir = os.path.join(tmp_root, f"zip_{zip_idx}")
+            zip_dir = os.path.join(tmp_root, f"arc_{zip_idx}")
             zip_idx += 1
             try:
-                extracted = safe_extract_zip(p, zip_dir)
+                extracted = safe_extract_zip(p, zip_dir) if ext == "zip" else safe_extract_7z(p, zip_dir)
             except (zipfile.BadZipFile, OSError) as exc:
-                print(f"SKIP  {fn}  (invalid zip: {exc})")
+                print(f"SKIP  {fn}  (invalid {ext}: {exc})")
                 continue
             zip_plan, found_any = plan_from_paths(
                 extracted, prof, device_name, dry, is_zip_contents=True
@@ -1159,10 +1221,11 @@ def build_plan(input_args, prof, device_name, dry, tmp_root):
                     parts.append(f"{rom_n} ROM(s)")
                 if bios_n:
                     parts.append(f"{bios_n} BIOS file(s)")
-                print(f"UNZIP {fn}  ->  {', '.join(parts)}")
+                verb = "UNZIP" if ext == "zip" else "UN7Z "
+                print(f"{verb} {fn}  ->  {', '.join(parts)}")
                 plan.extend(zip_plan)
             elif not found_any:
-                # No recognized console ROMs or BIOSes inside (e.g., Arcade / FBNeo) -> keep zip intact
+                # No recognized console ROMs or BIOSes inside (e.g., Arcade / FBNeo) -> keep archive intact
                 sysf = pick_system(fn, systems_pick, device_name, uppercase_sys) if not dry else "?"
                 if sysf:
                     plan.append({
