@@ -1108,20 +1108,120 @@ def detect_bios(local_path, os_name):
     return None
 
 
+SYSTEM_DISPLAY_NAMES = {
+    "fc": "NES", "nes": "NES",
+    "sfc": "SNES", "snes": "SNES",
+    "gb": "Game Boy", "gbc": "Game Boy Color", "gba": "Game Boy Advance",
+    "nds": "Nintendo DS", "3ds": "Nintendo 3DS",
+    "n64": "Nintendo 64", "gc": "GameCube", "gamecube": "GameCube",
+    "wii": "Wii", "switch": "Switch",
+    "md": "Genesis / Mega Drive", "megadrive": "Genesis / Mega Drive",
+    "ms": "Master System", "mastersystem": "Master System",
+    "gg": "Game Gear", "gamegear": "Game Gear",
+    "segacd": "Sega CD", "saturn": "Sega Saturn",
+    "dc": "Dreamcast", "dreamcast": "Dreamcast",
+    "ps": "PlayStation", "psx": "PlayStation",
+    "ps2": "PlayStation 2", "psp": "PSP",
+    "pce": "PC Engine", "pcengine": "PC Engine",
+    "ngp": "Neo Geo Pocket", "ws": "WonderSwan",
+    "atari": "Atari 2600", "3do": "3DO", "dos": "DOS",
+    "neogeo": "Neo Geo", "arcade": "Arcade", "fbneo": "FinalBurn Neo",
+}
+
+
+def _guess_default_system(fn, systems_pick):
+    low = fn.lower()
+    hints = (
+        ("wii", ("wii",)),
+        ("gamecube", ("gc", "gamecube")),
+        ("nkit", ("wii", "gc", "gamecube")),
+        ("ps2", ("ps2",)),
+        ("psp", ("psp",)),
+        ("dreamcast", ("dreamcast", "dc")),
+        ("saturn", ("saturn",)),
+        ("segacd", ("segacd",)),
+        ("ps1", ("psx", "ps")),
+        ("psx", ("psx", "ps")),
+    )
+    by_lower = {s.lower(): s for s in systems_pick}
+    for token, targets in hints:
+        if token in low:
+            for t in targets:
+                if t in by_lower:
+                    return by_lower[t]
+    return systems_pick[0] if systems_pick else ""
+
+
 def pick_system(fn, systems_pick, device_name="Handheld", uppercase_system=True):
     try:
         import tkinter as tk
-        from tkinter import simpledialog
+        result = {"val": None}
         root = tk.Tk()
-        root.withdraw()
+        root.title(f"Select System - {device_name}")
         root.attributes("-topmost", True)
-        s = simpledialog.askstring(
-            device_name,
-            f"System folder for\n{fn}\n(one of: {', '.join(systems_pick)})",
-            parent=root,
-        )
-        root.destroy()
-        val = (s or "").strip()
+        root.resizable(False, False)
+
+        outer = tk.Frame(root, padx=16, pady=14)
+        outer.pack(fill="both", expand=True)
+
+        tk.Label(
+            outer,
+            text=f"Choose emulation system for:\n{fn}",
+            justify="left",
+            anchor="w",
+            wraplength=540,
+            font=("Segoe UI", 10, "bold"),
+        ).pack(anchor="w", pady=(0, 10))
+
+        grid_frame = tk.LabelFrame(outer, text="System", padx=10, pady=8)
+        grid_frame.pack(fill="both", expand=True)
+
+        selected = tk.StringVar(value=_guess_default_system(fn, systems_pick))
+
+        def confirm(_event=None):
+            result["val"] = selected.get()
+            root.destroy()
+
+        def cancel(_event=None):
+            result["val"] = None
+            root.destroy()
+
+        cols = 3 if len(systems_pick) > 12 else 2
+        rows = (len(systems_pick) + cols - 1) // cols
+        for idx, sys_code in enumerate(systems_pick):
+            r = idx % rows
+            c = idx // rows
+            pretty = SYSTEM_DISPLAY_NAMES.get(sys_code.lower())
+            label = f"{pretty} ({sys_code})" if pretty else sys_code
+            rb = tk.Radiobutton(
+                grid_frame,
+                text=label,
+                variable=selected,
+                value=sys_code,
+                anchor="w",
+                padx=6,
+                pady=2,
+            )
+            rb.grid(row=r, column=c, sticky="w", padx=(0, 12))
+            rb.bind("<Double-Button-1>", confirm)
+
+        btns = tk.Frame(outer, pady=10)
+        btns.pack(anchor="e")
+        b_ok = tk.Button(btns, text="Select", width=12, command=confirm)
+        b_ok.pack(side="left", padx=4)
+        tk.Button(btns, text="Skip", width=10, command=cancel).pack(side="left", padx=4)
+
+        root.protocol("WM_DELETE_WINDOW", cancel)
+        root.bind("<Return>", confirm)
+        root.bind("<Escape>", cancel)
+        b_ok.focus_set()
+
+        root.update_idletasks()
+        sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+        w, h = root.winfo_width(), root.winfo_height()
+        root.geometry(f"+{(sw - w) // 2}+{(sh - h) // 2}")
+        root.mainloop()
+        val = (result["val"] or "").strip()
     except Exception:
         try:
             val = input(f"System folder for {fn} ({', '.join(systems_pick)}): ").strip()
