@@ -127,6 +127,20 @@ OS_PROFILES = {
         ],
         "uppercase_system": False,
     },
+    "romm": {
+        "roms_root": "~/romm/library/roms",
+        "bios_root": "~/romm/library/bios",
+        "media_root": None,
+        "emu_root": None,
+        "ext_map": {**ES_BASE_EXT, "rvz": "gc", "gcz": "gc", "gcm": "gc"},
+        "ambiguous": {"zip", "7z", "iso", "bin", "img", "chd"},
+        "systems_pick": [
+            "snes", "nes", "gb", "gbc", "gba", "nds", "3ds", "n64", "gc", "wii", "switch",
+            "megadrive", "mastersystem", "gamegear", "segacd", "saturn", "dreamcast",
+            "psx", "ps2", "psp", "pcengine", "neogeo", "arcade", "fbneo", "3do", "dos",
+        ],
+        "uppercase_system": False,
+    },
 }
 OS_PROFILES["retrodeck"] = OS_PROFILES["bazzite"]
 
@@ -142,18 +156,34 @@ BIOS_MD5_MAX_BYTES = 16 * 1024 * 1024
 # Per-category BIOS subfolder under bios_root for each OS family.
 # Empty string "" means directly inside bios_root.
 BIOS_CATEGORY_SUBDIR = {
-    "flat":     {"onion": "",      "spruce": "",       "batocera": "",         "bazzite": ""},
-    "ps1":      {"onion": "",      "spruce": "",       "batocera": "",         "bazzite": ""},
-    "ps2":      {"onion": "",      "spruce": "",       "batocera": "ps2",      "bazzite": ""},
-    "dc":       {"onion": "",      "spruce": "dc",     "batocera": "dc",       "bazzite": "dc"},
-    "neocd":    {"onion": "neocd", "spruce": "neocd",  "batocera": "neocd",    "bazzite": "neocd"},
-    "amiga":    {"onion": "",      "spruce": "",       "batocera": "amiga",    "bazzite": ""},
-    "fbneo":    {"onion": "",      "spruce": "",       "batocera": "fbneo",    "bazzite": ""},
-    "keropi":   {"onion": "keropi","spruce": "keropi", "batocera": "keropi",   "bazzite": "keropi"},
-    "gc_usa":   {"onion": "",      "spruce": "",       "batocera": "GC/USA",   "bazzite": "GC/USA"},
-    "gc_eur":   {"onion": "",      "spruce": "",       "batocera": "GC/EUR",   "bazzite": "GC/EUR"},
-    "gc_jap":   {"onion": "",      "spruce": "",       "batocera": "GC/JAP",   "bazzite": "GC/JAP"},
-    "switch_k": {"onion": "",      "spruce": "",       "batocera": "switch",   "bazzite": "yuzu/keys"},
+    "flat":     {"onion": "",      "spruce": "",       "batocera": "",         "bazzite": "",          "romm": ""},
+    "ps1":      {"onion": "",      "spruce": "",       "batocera": "",         "bazzite": "",          "romm": "psx"},
+    "ps2":      {"onion": "",      "spruce": "",       "batocera": "ps2",      "bazzite": "",          "romm": "ps2"},
+    "dc":       {"onion": "",      "spruce": "dc",     "batocera": "dc",       "bazzite": "dc",        "romm": "dreamcast"},
+    "neocd":    {"onion": "neocd", "spruce": "neocd",  "batocera": "neocd",    "bazzite": "neocd",     "romm": "neocd"},
+    "amiga":    {"onion": "",      "spruce": "",       "batocera": "amiga",    "bazzite": "",          "romm": "amiga"},
+    "fbneo":    {"onion": "",      "spruce": "",       "batocera": "fbneo",    "bazzite": "",          "romm": "fbneo"},
+    "keropi":   {"onion": "keropi","spruce": "keropi", "batocera": "keropi",   "bazzite": "keropi",    "romm": "x68000"},
+    "gc_usa":   {"onion": "",      "spruce": "",       "batocera": "GC/USA",   "bazzite": "GC/USA",    "romm": "gc"},
+    "gc_eur":   {"onion": "",      "spruce": "",       "batocera": "GC/EUR",   "bazzite": "GC/EUR",    "romm": "gc"},
+    "gc_jap":   {"onion": "",      "spruce": "",       "batocera": "GC/JAP",   "bazzite": "GC/JAP",    "romm": "gc"},
+    "switch_k": {"onion": "",      "spruce": "",       "batocera": "switch",   "bazzite": "yuzu/keys", "romm": "switch"},
+}
+
+ROMM_FLAT_BIOS_PLATFORM = {
+    "gb_bios.bin": "gb", "gbc_bios.bin": "gbc", "gba_bios.bin": "gba",
+    "sgb_boot.bin": "snes", "sgb2_boot.bin": "snes", "sgb1.sfc": "snes", "sgb2.sfc": "snes",
+    "bios7.bin": "nds", "bios9.bin": "nds", "firmware.bin": "nds",
+    "dsi_bios7.bin": "nds", "dsi_bios9.bin": "nds", "dsi_firmware.bin": "nds", "dsi_nand.bin": "nds",
+    "disksys.rom": "fds", "bios.min": "pokemini",
+    "syscard1.pce": "pcengine", "syscard2.pce": "pcengine", "syscard3.pce": "pcengine", "gexpress.pce": "pcengine",
+    "bios_cd_u.bin": "segacd", "bios_cd_e.bin": "segacd", "bios_cd_j.bin": "segacd",
+    "us_scd1_9210.bin": "segacd", "eu_mcd1_9210.bin": "segacd", "jp_mcd1_9112.bin": "segacd",
+    "bios_u.sms": "mastersystem", "bios_e.sms": "mastersystem", "bios_j.sms": "mastersystem",
+    "bios.gg": "gamegear",
+    "sega_101.bin": "saturn", "mpr-17933.bin": "saturn", "mpr-18811-mx.ic1": "saturn",
+    "mpr-19367-mx.ic1": "saturn", "saturn_bios.bin": "saturn",
+    "lynxboot.img": "lynx", "neogeo.zip": "neogeo",
 }
 
 # Zipped BIOS archives that MUST NOT be extracted when right-clicked
@@ -616,6 +646,10 @@ def verify_device(session, host, tcp_timeout=1.5, ssh_timeout=5):
         roms_q = q_path(prof["roms_root"])
         probe = f"([ -d {roms_q} ] || grep -qi bazzite /etc/os-release 2>/dev/null) && echo BAZZITE_OK"
         token = "BAZZITE_OK"
+    elif os_name == "romm":
+        roms_q = q_path(prof["roms_root"])
+        probe = f"[ -d {roms_q} ] && echo ROMM_OK"
+        token = "ROMM_OK"
     else:
         roms_q = q_path(prof["roms_root"])
         probe = f"[ -d {roms_q} ] && echo DEVICE_OK"
@@ -872,13 +906,15 @@ def normalize_rom_title(fn):
 
 
 def list_remote_files(session, remote_dir):
-    """Return dict mapping exact filename -> size_bytes for regular files in remote_dir."""
+    """Return dict mapping exact entry name -> size_bytes for files (and -2 for game subdirs) in remote_dir."""
     cmd = (
         f"if [ -d {q_path(remote_dir)} ]; then "
         f"for f in {q_path(remote_dir)}/*; do "
-        f"[ -f \"$f\" ] || continue; "
+        f"if [ -f \"$f\" ]; then "
         f"printf '%s\\t%s\\n' \"$(stat -c '%s' \"$f\" 2>/dev/null || echo -1)\" \"${{f##*/}}\"; "
-        f"done; fi"
+        f"elif [ -d \"$f\" ]; then "
+        f"printf '-2\\t%s\\n' \"${{f##*/}}\"; "
+        f"fi; done; fi"
     )
     res = session.run(cmd)
     files = {}
@@ -887,7 +923,7 @@ def list_remote_files(session, remote_dir):
             if "\t" not in line:
                 continue
             sz_str, name = line.split("\t", 1)
-            if not name or name.startswith("."):
+            if not name or name.startswith(".") or name in ("Imgs", "images", ".game_config"):
                 continue
             try:
                 sz = int(sz_str.strip())
@@ -1001,6 +1037,8 @@ def _file_md5(path):
 def _bios_rel_path(category, canonical_name, os_name):
     canonical_name = BIOS_FILENAME_OVERRIDES.get((os_name, canonical_name.lower()), canonical_name)
     subdir = BIOS_CATEGORY_SUBDIR.get(category, {}).get(os_name, "")
+    if os_name == "romm" and not subdir:
+        subdir = ROMM_FLAT_BIOS_PLATFORM.get(canonical_name.lower(), "")
     return f"{subdir}/{canonical_name}" if subdir else canonical_name
 
 
@@ -1712,24 +1750,25 @@ def main():
                         elif action == "replace":
                             replace_old_name = dup_name
 
-                session.run(f"mkdir -p {q_path(sys_dir)}")
+                target_dir = f"{sys_dir}/{os.path.splitext(n)[0]}" if (os_name == "romm" and companions) else sys_dir
+                session.run(f"mkdir -p {q_path(target_dir)}")
 
                 companions_ok = True
                 for comp_path, comp_name in companions:
-                    if not send_single_file(session, comp_path, f"{sys_dir}/{comp_name}", comp_name):
+                    if not send_single_file(session, comp_path, f"{target_dir}/{comp_name}", comp_name):
                         companions_ok = False
                         break
                 if not companions_ok:
                     continue
 
-                if send_single_file(session, p, f"{sys_dir}/{n}", n):
+                if send_single_file(session, p, f"{target_dir}/{n}", n):
                     done_roms.append((s, n))
                     cached = get_remote_dir(sys_dir)
                     if replace_old_name and replace_old_name != n:
-                        session.run(f"rm -f {q_path(sys_dir + '/' + replace_old_name)}")
+                        session.run(f"rm -rf {q_path(sys_dir + '/' + replace_old_name)}")
                         cached.pop(replace_old_name, None)
                         print(f"REPL  removed old copy '{replace_old_name}'")
-                    cached[n] = os.path.getsize(p)
+                    cached[os.path.splitext(n)[0] if (os_name == "romm" and companions) else n] = os.path.getsize(p)
 
             if done_bios:
                 session.run("sync")
@@ -1742,6 +1781,9 @@ def main():
                     post_process_batocera(session, prof, done_roms)
                 elif os_name == "bazzite":
                     post_process_bazzite(session, prof, done_roms)
+                elif os_name == "romm":
+                    session.run("sync")
+                    print(f"Done. Open RomM (http://{host}:8090) and click Scan to index new games.")
                 else:
                     post_process_onion(session, prof, done_roms)
         finally:
