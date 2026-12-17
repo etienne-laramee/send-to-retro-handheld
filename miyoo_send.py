@@ -634,10 +634,10 @@ def verify_device(session, host, tcp_timeout=1.5, ssh_timeout=5):
     prof = get_os_profile(session.dev)
     os_name = prof["os"]
     if os_name == "onion":
-        probe = "[ -d /mnt/SDCARD/.tmp_update ] && echo ONION_OK"
+        probe = "[ -d /mnt/SDCARD/.tmp_update ] && [ ! -d /mnt/SDCARD/spruce ] && echo ONION_OK"
         token = "ONION_OK"
     elif os_name == "spruce":
-        probe = "([ -d /mnt/SDCARD/spruce ] || [ -d /mnt/SDCARD/Roms ]) && [ ! -d /mnt/SDCARD/.tmp_update ] && echo SPRUCE_OK"
+        probe = "[ -d /mnt/SDCARD/spruce ] && echo SPRUCE_OK"
         token = "SPRUCE_OK"
     elif os_name == "batocera":
         probe = "[ -d /userdata/roms ] && [ -f /userdata/system/batocera.conf ] && echo BATOCERA_OK"
