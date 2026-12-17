@@ -836,6 +836,160 @@ def clean_name(fn):
     return base + ext
 
 
+NON_ROM_EXTS = {
+    ".xml", ".db", ".txt", ".png", ".jpg", ".jpeg", ".gif", ".webp",
+    ".cfg", ".opt", ".rmp", ".sav", ".srm", ".dsv", ".state", ".auto", ".log", ".bak",
+}
+
+
+def normalize_rom_title(fn):
+    """Return a canonical comparison key for duplicate ROM detection.
+    Ignores extension, region/revision/language tags, brackets, punctuation,
+    and leading/trailing 'The', while preserving multi-disc identifiers."""
+    stem = os.path.splitext(os.path.basename(fn))[0]
+    # Handle double extensions like .nkit.iso / .nkit.gcz
+    if stem.lower().endswith(".nkit"):
+        stem = stem[:-5]
+
+    # Preserve disc/disk/side numbers so Disc 1 and Disc 2 never collide
+    disc_tokens = re.findall(r"\b(?:disc|disk|side)\s*[0-9a-z]+\b", stem, flags=re.IGNORECASE)
+    disc_key = " ".join(re.sub(r"\s+", " ", t.lower()) for t in disc_tokens)
+
+    # Strip parenthesized and bracketed metadata tags
+    title = re.sub(r"\([^)]*\)", " ", stem)
+    title = re.sub(r"\[[^\]]*\]", " ", title)
+    title = title.lower().replace("&", " and ")
+    # Normalize "Legend of Zelda, The - ..." and leading "The ..."
+    title = re.sub(r",\s*the\b", " ", title)
+    title = re.sub(r"^the\s+", "", title.strip())
+    title = re.sub(r"[^a-z0-9]+", " ", title).strip()
+    title = re.sub(r"\bthe\b", " ", title)
+    title = re.sub(r"\s+", " ", title).strip()
+
+    if disc_key:
+        return f"{title} | {disc_key}"
+    return title
+
+
+def list_remote_files(session, remote_dir):
+    """Return dict mapping exact filename -> size_bytes for regular files in remote_dir."""
+    cmd = (
+        f"if [ -d {q_path(remote_dir)} ]; then "
+        f"for f in {q_path(remote_dir)}/*; do "
+        f"[ -f \"$f\" ] || continue; "
+        f"printf '%s\\t%s\\n' \"$(stat -c '%s' \"$f\" 2>/dev/null || echo -1)\" \"${{f##*/}}\"; "
+        f"done; fi"
+    )
+    res = session.run(cmd)
+    files = {}
+    if res.returncode == 0 and res.stdout:
+        for line in res.stdout.splitlines():
+            if "\t" not in line:
+                continue
+            sz_str, name = line.split("\t", 1)
+            if not name or name.startswith("."):
+                continue
+            try:
+                sz = int(sz_str.strip())
+            except ValueError:
+                sz = -1
+            files[name] = sz
+    return files
+
+
+def find_duplicate_on_device(remote_files, remote_name, local_size):
+    """Check remote_files ({name: size}) against an incoming ROM.
+    Returns tuple:
+      ('exact_same', existing_name, existing_size)   -- same filename (case-insensitive) & same size
+      ('exact_diff', existing_name, existing_size)   -- same filename (case-insensitive), different size
+      ('similar',    existing_name, existing_size)   -- different filename, same normalized game title
+      (None,         None,          None)            -- no duplicate found
+    """
+    target_low = remote_name.lower()
+    for name, sz in remote_files.items():
+        if name.lower() == target_low:
+            if sz >= 0 and sz == local_size:
+                return "exact_same", name, sz
+            return "exact_diff", name, sz
+
+    target_key = normalize_rom_title(remote_name)
+    if not target_key:
+        return None, None, None
+
+    for name, sz in remote_files.items():
+        ext = os.path.splitext(name)[1].lower()
+        if ext in NON_ROM_EXTS:
+            continue
+        if normalize_rom_title(name) == target_key:
+            return "similar", name, sz
+    return None, None, None
+
+
+def prompt_duplicate_action(device_name, incoming_name, incoming_size, existing_name, existing_size, kind):
+    """Ask user how to handle a duplicate ROM. Returns 'skip', 'replace', or 'keep_both'."""
+    in_mb = f"{incoming_size / 1048576:.2f} MB"
+    ex_mb = f"{existing_size / 1048576:.2f} MB" if existing_size >= 0 else "unknown size"
+    if kind == "exact_diff":
+        heading = f"'{incoming_name}' already exists on {device_name} with a different size."
+        allow_keep_both = False
+    else:
+        heading = f"A version of this game already exists on {device_name}."
+        allow_keep_both = True
+
+    detail = (
+        f"{heading}\n\n"
+        f"On {device_name}:\n  {existing_name}  ({ex_mb})\n\n"
+        f"Incoming file:\n  {incoming_name}  ({in_mb})\n\n"
+        f"What would you like to do?"
+    )
+
+    try:
+        import tkinter as tk
+        choice = {"val": "skip"}
+        root = tk.Tk()
+        root.title(f"Duplicate on {device_name}")
+        root.attributes("-topmost", True)
+        root.resizable(False, False)
+
+        frm = tk.Frame(root, padx=16, pady=14)
+        frm.pack()
+        tk.Label(frm, text=detail, justify="left", anchor="w", wraplength=460).pack(anchor="w")
+
+        btns = tk.Frame(frm, pady=12)
+        btns.pack(anchor="e")
+
+        def choose(val):
+            choice["val"] = val
+            root.destroy()
+
+        b_skip = tk.Button(btns, text="Skip (Recommended)", width=18, command=lambda: choose("skip"))
+        b_skip.pack(side="left", padx=4)
+        tk.Button(btns, text="Replace existing", width=15, command=lambda: choose("replace")).pack(side="left", padx=4)
+        if allow_keep_both:
+            tk.Button(btns, text="Keep both", width=11, command=lambda: choose("keep_both")).pack(side="left", padx=4)
+
+        root.protocol("WM_DELETE_WINDOW", lambda: choose("skip"))
+        root.bind("<Escape>", lambda e: choose("skip"))
+        b_skip.focus_set()
+        root.update_idletasks()
+        sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+        w, h = root.winfo_width(), root.winfo_height()
+        root.geometry(f"+{(sw - w) // 2}+{(sh - h) // 2}")
+        root.mainloop()
+        return choice["val"]
+    except Exception:
+        opts = "[S]kip / [R]eplace / [K]eep both" if allow_keep_both else "[S]kip / [R]eplace"
+        try:
+            ans = input(f"{detail}\n{opts} (default Skip): ").strip().lower()
+        except EOFError:
+            return "skip"
+        if ans.startswith("r"):
+            return "replace"
+        if allow_keep_both and ans.startswith("k"):
+            return "keep_both"
+        return "skip"
+
+
 def _file_md5(path):
     h = hashlib.md5()
     with open(path, "rb") as fh:
@@ -1460,6 +1614,7 @@ def parse_args(argv):
     parser.add_argument("--device", "-d", help="Device profile name from config.json (e.g. Miyoo, TrimUI, Batocera)")
     parser.add_argument("--ip", help="Override target IP/hostname for this run (saved if verified)")
     parser.add_argument("--dry-run", action="store_true", help="Show planned transfers without connecting")
+    parser.add_argument("--force", action="store_true", help="Overwrite existing files without skipping or prompting")
     parser.add_argument("files", nargs="*", help="ROM files, BIOS files, .zip archives, or folders to send")
     return parser.parse_args(argv)
 
@@ -1504,14 +1659,28 @@ def main():
 
             done_roms = []
             done_bios = []
+            remote_dir_cache = {}
+
+            def get_remote_dir(rdir):
+                if rdir not in remote_dir_cache:
+                    remote_dir_cache[rdir] = list_remote_files(session, rdir)
+                return remote_dir_cache[rdir]
+
             for item in plan:
                 p = item["local_path"]
                 if item["kind"] == "bios":
                     dest = f"{bios_root}/{item['dest_sub']}"
-                    dest_dir = dest.rsplit("/", 1)[0]
+                    dest_dir, dest_file = dest.rsplit("/", 1)
+                    if not args.force:
+                        existing = get_remote_dir(dest_dir)
+                        local_sz = os.path.getsize(p)
+                        if dest_file in existing and existing[dest_file] == local_sz:
+                            print(f"SKIP  BIOS/{item['dest_sub']}  (already installed)")
+                            continue
                     session.run(f"mkdir -p {q_path(dest_dir)}")
                     if send_single_file(session, p, dest, f"BIOS/{item['dest_sub']}"):
                         done_bios.append(item["dest_sub"])
+                        get_remote_dir(dest_dir)[dest_file] = os.path.getsize(p)
                     continue
 
                 s = item["dest_sub"]
@@ -1525,18 +1694,42 @@ def main():
                     if session.run(check_cmd).returncode != 0:
                         print(f"SKIP  {n}: emulator '{s}' not installed on {device_name}")
                         continue
-                session.run(f"mkdir -p {q_path(roms_root + '/' + s)}")
+
+                sys_dir = f"{roms_root}/{s}"
+                replace_old_name = None
+                if not args.force:
+                    existing = get_remote_dir(sys_dir)
+                    local_sz = os.path.getsize(p)
+                    dup_kind, dup_name, dup_sz = find_duplicate_on_device(existing, n, local_sz)
+                    if dup_kind == "exact_same":
+                        print(f"SKIP  {n}  (already on {device_name})")
+                        continue
+                    elif dup_kind in ("exact_diff", "similar"):
+                        action = prompt_duplicate_action(device_name, n, local_sz, dup_name, dup_sz, dup_kind)
+                        if action == "skip":
+                            print(f"SKIP  {n}  (kept existing '{dup_name}')")
+                            continue
+                        elif action == "replace":
+                            replace_old_name = dup_name
+
+                session.run(f"mkdir -p {q_path(sys_dir)}")
 
                 companions_ok = True
                 for comp_path, comp_name in companions:
-                    if not send_single_file(session, comp_path, f"{roms_root}/{s}/{comp_name}", comp_name):
+                    if not send_single_file(session, comp_path, f"{sys_dir}/{comp_name}", comp_name):
                         companions_ok = False
                         break
                 if not companions_ok:
                     continue
 
-                if send_single_file(session, p, f"{roms_root}/{s}/{n}", n):
+                if send_single_file(session, p, f"{sys_dir}/{n}", n):
                     done_roms.append((s, n))
+                    cached = get_remote_dir(sys_dir)
+                    if replace_old_name and replace_old_name != n:
+                        session.run(f"rm -f {q_path(sys_dir + '/' + replace_old_name)}")
+                        cached.pop(replace_old_name, None)
+                        print(f"REPL  removed old copy '{replace_old_name}'")
+                    cached[n] = os.path.getsize(p)
 
             if done_bios:
                 session.run("sync")
