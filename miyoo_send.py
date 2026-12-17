@@ -1245,7 +1245,46 @@ def safe_extract_zip(zip_path, dest_dir):
     return sorted(extracted)
 
 
-def plan_from_paths(file_paths, prof, device_name, dry, is_zip_contents=False):
+# Cross-OS canonical system aliases so a pick_system() choice in `--device all` mode
+# maps cleanly across handheld (uppercase) and ES/RomM (lowercase) devices.
+SYSTEM_EQUIV = {
+    "fc": "nes", "nes": "nes",
+    "sfc": "snes", "snes": "snes",
+    "gb": "gb", "gbc": "gbc", "gba": "gba",
+    "md": "megadrive", "megadrive": "megadrive", "genesis": "megadrive",
+    "ms": "mastersystem", "mastersystem": "mastersystem",
+    "gg": "gamegear", "gamegear": "gamegear",
+    "pce": "pcengine", "pcengine": "pcengine",
+    "ps": "psx", "psx": "psx",
+    "ps2": "ps2", "psp": "psp",
+    "dc": "dreamcast", "dreamcast": "dreamcast",
+    "gc": "gc", "gamecube": "gc",
+    "wii": "wii", "n64": "n64", "nds": "nds", "3ds": "3ds", "switch": "switch",
+    "saturn": "saturn", "segacd": "segacd", "3do": "3do", "dos": "dos",
+    "arcade": "arcade", "fbneo": "fbneo", "neogeo": "neogeo",
+}
+
+
+def pick_system_cached(local_path, fn, systems_pick, device_name, uppercase_sys, system_cache):
+    """Pick system folder for an ambiguous ROM, reusing a prior user choice across devices."""
+    cache_key = os.path.normcase(os.path.abspath(local_path))
+    if system_cache is not None and cache_key in system_cache:
+        chosen_canon = system_cache[cache_key]
+        if not chosen_canon:
+            return None
+        for cand in systems_pick:
+            if SYSTEM_EQUIV.get(cand.lower(), cand.lower()) == chosen_canon:
+                return cand
+        # Device does not support this system (e.g. Wii on Miyoo)
+        return None
+
+    picked = pick_system(fn, systems_pick, device_name, uppercase_sys)
+    if system_cache is not None:
+        system_cache[cache_key] = SYSTEM_EQUIV.get(picked.lower(), picked.lower()) if picked else None
+    return picked
+
+
+def plan_from_paths(file_paths, prof, device_name, dry, is_zip_contents=False, system_cache=None):
     """Build transfer plan items: list of dicts with keys:
       kind: 'rom' | 'bios'
       local_path: str
@@ -1329,17 +1368,17 @@ def plan_from_paths(file_paths, prof, device_name, dry, is_zip_contents=False):
                 # Inside a zip, only extract disc images (.chd/.iso) if ambiguous; ignore .bin/.txt/etc.
                 if ext in EXTRACTABLE_DISC_EXT and ext in ambiguous:
                     found_any = True
-                    sysf = pick_system(fn, systems_pick, device_name, uppercase_sys) if not dry else "?"
+                    sysf = pick_system_cached(p, fn, systems_pick, device_name, uppercase_sys, system_cache) if not dry else "?"
                     if not sysf:
-                        print(f"SKIP  {fn}  (no system selected)")
+                        print(f"SKIP  {fn}  (not supported on {device_name})")
                         continue
                 else:
                     continue
             else:
                 if ext in ambiguous:
-                    sysf = pick_system(fn, systems_pick, device_name, uppercase_sys) if not dry else "?"
+                    sysf = pick_system_cached(p, fn, systems_pick, device_name, uppercase_sys, system_cache) if not dry else "?"
                 if not sysf:
-                    print(f"SKIP  {fn}  (unknown extension .{ext})")
+                    print(f"SKIP  {fn}  (unknown or unsupported on {device_name})")
                     continue
         else:
             found_any = True
@@ -1355,7 +1394,7 @@ def plan_from_paths(file_paths, prof, device_name, dry, is_zip_contents=False):
     return plan, found_any
 
 
-def build_plan(input_args, prof, device_name, dry, tmp_root):
+def build_plan(input_args, prof, device_name, dry, tmp_root, extract_cache=None, system_cache=None):
     os_name = prof["os"]
     systems_pick = prof["systems_pick"]
     uppercase_sys = prof["uppercase_system"]
@@ -1395,15 +1434,25 @@ def build_plan(input_args, prof, device_name, dry, tmp_root):
                     })
                     continue
 
-            zip_dir = os.path.join(tmp_root, f"arc_{zip_idx}")
-            zip_idx += 1
-            try:
-                extracted = safe_extract_zip(p, zip_dir) if ext == "zip" else safe_extract_7z(p, zip_dir)
-            except (zipfile.BadZipFile, OSError) as exc:
-                print(f"SKIP  {fn}  (invalid {ext}: {exc})")
-                continue
+            arc_key = os.path.normcase(os.path.abspath(p))
+            if extract_cache is not None and arc_key in extract_cache:
+                extracted = extract_cache[arc_key]
+                if extracted is None:
+                    continue
+            else:
+                zip_dir = os.path.join(tmp_root, f"arc_{len(extract_cache) if extract_cache is not None else zip_idx}")
+                zip_idx += 1
+                try:
+                    extracted = safe_extract_zip(p, zip_dir) if ext == "zip" else safe_extract_7z(p, zip_dir)
+                except (zipfile.BadZipFile, OSError) as exc:
+                    print(f"SKIP  {fn}  (invalid {ext}: {exc})")
+                    if extract_cache is not None:
+                        extract_cache[arc_key] = None
+                    continue
+                if extract_cache is not None:
+                    extract_cache[arc_key] = extracted
             zip_plan, found_any = plan_from_paths(
-                extracted, prof, device_name, dry, is_zip_contents=True
+                extracted, prof, device_name, dry, is_zip_contents=True, system_cache=system_cache
             )
             if zip_plan:
                 rom_n = sum(1 for item in zip_plan if item["kind"] == "rom")
@@ -1418,7 +1467,7 @@ def build_plan(input_args, prof, device_name, dry, tmp_root):
                 plan.extend(zip_plan)
             elif not found_any:
                 # No recognized console ROMs or BIOSes inside (e.g., Arcade / FBNeo) -> keep archive intact
-                sysf = pick_system(fn, systems_pick, device_name, uppercase_sys) if not dry else "?"
+                sysf = pick_system_cached(p, fn, systems_pick, device_name, uppercase_sys, system_cache) if not dry else "?"
                 if sysf:
                     plan.append({
                         "kind": "rom",
@@ -1435,7 +1484,7 @@ def build_plan(input_args, prof, device_name, dry, tmp_root):
 
     if loose_files:
         loose_plan, _ = plan_from_paths(
-            loose_files, prof, device_name, dry, is_zip_contents=False
+            loose_files, prof, device_name, dry, is_zip_contents=False, system_cache=system_cache
         )
         plan.extend(loose_plan)
     return plan
@@ -1649,7 +1698,10 @@ def parse_args(argv):
     parser = argparse.ArgumentParser(
         description="Send ROMs, BIOS files, or ZIP archives to retro gaming devices."
     )
-    parser.add_argument("--device", "-d", help="Device profile name from config.json (e.g. Miyoo, TrimUI, Batocera)")
+    parser.add_argument(
+        "--device", "-d",
+        help="Device profile name from config.json (e.g. Miyoo, TrimUI, Bazzite, RomM, or 'all')",
+    )
     parser.add_argument("--ip", help="Override target IP/hostname for this run (saved if verified)")
     parser.add_argument("--dry-run", action="store_true", help="Show planned transfers without connecting")
     parser.add_argument("--force", action="store_true", help="Overwrite existing files without skipping or prompting")
@@ -1657,137 +1709,222 @@ def parse_args(argv):
     return parser.parse_args(argv)
 
 
-def main():
-    args = parse_args(sys.argv[1:])
-    cfg = load_config()
-    device_name, dev = select_device(cfg, args.device)
+def send_to_one_device(cfg, device_name, dev, args, tmp_root, extract_cache, system_cache, verified_host=None):
     prof = get_os_profile(dev)
     os_name = prof["os"]
     roms_root = prof["roms_root"]
     bios_root = prof["bios_root"]
     emu_root = prof["emu_root"]
 
-    if not args.files:
-        print(f"No files provided for {device_name} ({os_name}).")
-        return
+    plan = build_plan(
+        args.files, prof, device_name, args.dry_run, tmp_root,
+        extract_cache=extract_cache, system_cache=system_cache,
+    )
+    for item in plan:
+        p = item["local_path"]
+        note = f"  [{item['note']}]" if item["note"] else ""
+        if item["kind"] == "bios":
+            print(f"PLAN  [{device_name}] {os.path.basename(p)}  ->  BIOS/{item['dest_sub']}{note}")
+        else:
+            s = item["dest_sub"]
+            n = item["remote_name"]
+            print(f"PLAN  [{device_name}] {os.path.basename(p)}  ->  Roms/{s}/{n}{note}")
+            for _, comp_name in item["companions"]:
+                print(f"      + {comp_name}  ->  Roms/{s}/{comp_name}")
+    if args.dry_run:
+        return f"{len(plan)} planned"
+    if not plan:
+        return "nothing to send"
 
-    with tempfile.TemporaryDirectory(prefix="handheld_send_") as tmp_root:
-        plan = build_plan(args.files, prof, device_name, args.dry_run, tmp_root)
-        for item in plan:
-            p = item["local_path"]
-            note = f"  [{item['note']}]" if item["note"] else ""
-            if item["kind"] == "bios":
-                print(f"PLAN  [{device_name}] {os.path.basename(p)}  ->  BIOS/{item['dest_sub']}{note}")
-            else:
-                s = item["dest_sub"]
-                n = item["remote_name"]
-                print(f"PLAN  [{device_name}] {os.path.basename(p)}  ->  Roms/{s}/{n}{note}")
-                for _, comp_name in item["companions"]:
-                    print(f"      + {comp_name}  ->  Roms/{s}/{comp_name}")
-        if args.dry_run or not plan:
-            return
-
-        session = SSHSession(dev, dev.get("host", ""))
-        try:
+    session = SSHSession(dev, dev.get("host", ""))
+    try:
+        if verified_host:
+            host = verified_host
+        else:
             host = resolve_host(cfg, device_name, dev, session, cli_ip=args.ip)
             if not host:
                 print(f"Cancelled - could not connect to {device_name}.")
-                return
-            session.host = host
+                return "cancelled / unreachable"
+        session.host = host
 
-            done_roms = []
-            done_bios = []
-            remote_dir_cache = {}
+        done_roms = []
+        done_bios = []
+        skipped = 0
+        remote_dir_cache = {}
 
-            def get_remote_dir(rdir):
-                if rdir not in remote_dir_cache:
-                    remote_dir_cache[rdir] = list_remote_files(session, rdir)
-                return remote_dir_cache[rdir]
+        def get_remote_dir(rdir):
+            if rdir not in remote_dir_cache:
+                remote_dir_cache[rdir] = list_remote_files(session, rdir)
+            return remote_dir_cache[rdir]
 
-            for item in plan:
-                p = item["local_path"]
-                if item["kind"] == "bios":
-                    dest = f"{bios_root}/{item['dest_sub']}"
-                    dest_dir, dest_file = dest.rsplit("/", 1)
-                    if not args.force:
-                        existing = get_remote_dir(dest_dir)
-                        local_sz = os.path.getsize(p)
-                        if dest_file in existing and existing[dest_file] == local_sz:
-                            print(f"SKIP  BIOS/{item['dest_sub']}  (already installed)")
-                            continue
-                    session.run(f"mkdir -p {q_path(dest_dir)}")
-                    if send_single_file(session, p, dest, f"BIOS/{item['dest_sub']}"):
-                        done_bios.append(item["dest_sub"])
-                        get_remote_dir(dest_dir)[dest_file] = os.path.getsize(p)
-                    continue
-
-                s = item["dest_sub"]
-                n = item["remote_name"]
-                companions = item["companions"]
-                if emu_root:
-                    if os_name == "spruce":
-                        check_cmd = f"[ -d {q_path(emu_root + '/' + s)} ] || [ -d {q_path(roms_root + '/' + s)} ]"
-                    else:
-                        check_cmd = f"[ -d {q_path(emu_root + '/' + s)} ]"
-                    if session.run(check_cmd).returncode != 0:
-                        print(f"SKIP  {n}: emulator '{s}' not installed on {device_name}")
-                        continue
-
-                sys_dir = f"{roms_root}/{s}"
-                replace_old_name = None
+        for item in plan:
+            p = item["local_path"]
+            if item["kind"] == "bios":
+                dest = f"{bios_root}/{item['dest_sub']}"
+                dest_dir, dest_file = dest.rsplit("/", 1)
                 if not args.force:
-                    existing = get_remote_dir(sys_dir)
+                    existing = get_remote_dir(dest_dir)
                     local_sz = os.path.getsize(p)
-                    dup_kind, dup_name, dup_sz = find_duplicate_on_device(existing, n, local_sz)
-                    if dup_kind == "exact_same":
-                        print(f"SKIP  {n}  (already on {device_name})")
+                    if dest_file in existing and existing[dest_file] == local_sz:
+                        print(f"SKIP  BIOS/{item['dest_sub']}  (already installed)")
+                        skipped += 1
                         continue
-                    elif dup_kind in ("exact_diff", "similar"):
-                        action = prompt_duplicate_action(device_name, n, local_sz, dup_name, dup_sz, dup_kind)
-                        if action == "skip":
-                            print(f"SKIP  {n}  (kept existing '{dup_name}')")
-                            continue
-                        elif action == "replace":
-                            replace_old_name = dup_name
+                session.run(f"mkdir -p {q_path(dest_dir)}")
+                if send_single_file(session, p, dest, f"BIOS/{item['dest_sub']}"):
+                    done_bios.append(item["dest_sub"])
+                    get_remote_dir(dest_dir)[dest_file] = os.path.getsize(p)
+                continue
 
-                target_dir = f"{sys_dir}/{os.path.splitext(n)[0]}" if (os_name == "romm" and companions) else sys_dir
-                session.run(f"mkdir -p {q_path(target_dir)}")
-
-                companions_ok = True
-                for comp_path, comp_name in companions:
-                    if not send_single_file(session, comp_path, f"{target_dir}/{comp_name}", comp_name):
-                        companions_ok = False
-                        break
-                if not companions_ok:
+            s = item["dest_sub"]
+            n = item["remote_name"]
+            companions = item["companions"]
+            if emu_root:
+                if os_name == "spruce":
+                    check_cmd = f"[ -d {q_path(emu_root + '/' + s)} ] || [ -d {q_path(roms_root + '/' + s)} ]"
+                else:
+                    check_cmd = f"[ -d {q_path(emu_root + '/' + s)} ]"
+                if session.run(check_cmd).returncode != 0:
+                    print(f"SKIP  {n}: emulator '{s}' not installed on {device_name}")
+                    skipped += 1
                     continue
 
-                if send_single_file(session, p, f"{target_dir}/{n}", n):
-                    done_roms.append((s, n))
-                    cached = get_remote_dir(sys_dir)
-                    if replace_old_name and replace_old_name != n:
-                        session.run(f"rm -rf {q_path(sys_dir + '/' + replace_old_name)}")
-                        cached.pop(replace_old_name, None)
-                        print(f"REPL  removed old copy '{replace_old_name}'")
-                    cached[os.path.splitext(n)[0] if (os_name == "romm" and companions) else n] = os.path.getsize(p)
+            sys_dir = f"{roms_root}/{s}"
+            replace_old_name = None
+            if not args.force:
+                existing = get_remote_dir(sys_dir)
+                local_sz = os.path.getsize(p)
+                dup_kind, dup_name, dup_sz = find_duplicate_on_device(existing, n, local_sz)
+                if dup_kind == "exact_same":
+                    print(f"SKIP  {n}  (already on {device_name})")
+                    skipped += 1
+                    continue
+                elif dup_kind in ("exact_diff", "similar"):
+                    action = prompt_duplicate_action(device_name, n, local_sz, dup_name, dup_sz, dup_kind)
+                    if action == "skip":
+                        print(f"SKIP  {n}  (kept existing '{dup_name}')")
+                        skipped += 1
+                        continue
+                    elif action == "replace":
+                        replace_old_name = dup_name
 
-            if done_bios:
+            target_dir = f"{sys_dir}/{os.path.splitext(n)[0]}" if (os_name == "romm" and companions) else sys_dir
+            session.run(f"mkdir -p {q_path(target_dir)}")
+
+            companions_ok = True
+            for comp_path, comp_name in companions:
+                if not send_single_file(session, comp_path, f"{target_dir}/{comp_name}", comp_name):
+                    companions_ok = False
+                    break
+            if not companions_ok:
+                continue
+
+            if send_single_file(session, p, f"{target_dir}/{n}", n):
+                done_roms.append((s, n))
+                cached = get_remote_dir(sys_dir)
+                if replace_old_name and replace_old_name != n:
+                    session.run(f"rm -rf {q_path(sys_dir + '/' + replace_old_name)}")
+                    cached.pop(replace_old_name, None)
+                    print(f"REPL  removed old copy '{replace_old_name}'")
+                cached[os.path.splitext(n)[0] if (os_name == "romm" and companions) else n] = os.path.getsize(p)
+
+        if done_bios:
+            session.run("sync")
+            print(f"BIOS  installed {len(done_bios)} BIOS file(s) to {bios_root}.")
+
+        if done_roms:
+            if os_name == "spruce":
+                post_process_spruce(session, prof, done_roms)
+            elif os_name == "batocera":
+                post_process_batocera(session, prof, done_roms)
+            elif os_name == "bazzite":
+                post_process_bazzite(session, prof, done_roms)
+            elif os_name == "romm":
                 session.run("sync")
-                print(f"BIOS  installed {len(done_bios)} BIOS file(s) to {bios_root}.")
+                print(f"Done. Open RomM (http://{host}:8090) and click Scan to index new games.")
+            else:
+                post_process_onion(session, prof, done_roms)
 
-            if done_roms:
-                if os_name == "spruce":
-                    post_process_spruce(session, prof, done_roms)
-                elif os_name == "batocera":
-                    post_process_batocera(session, prof, done_roms)
-                elif os_name == "bazzite":
-                    post_process_bazzite(session, prof, done_roms)
-                elif os_name == "romm":
-                    session.run("sync")
-                    print(f"Done. Open RomM (http://{host}:8090) and click Scan to index new games.")
-                else:
-                    post_process_onion(session, prof, done_roms)
-        finally:
-            session.cleanup()
+        parts = []
+        if done_roms:
+            parts.append(f"{len(done_roms)} ROM(s)")
+        if done_bios:
+            parts.append(f"{len(done_bios)} BIOS")
+        if skipped:
+            parts.append(f"{skipped} skipped")
+        return ", ".join(parts) if parts else "nothing sent"
+    finally:
+        session.cleanup()
+
+
+def main():
+    args = parse_args(sys.argv[1:])
+    cfg = load_config()
+
+    if not args.files:
+        print(f"No files provided.")
+        return
+
+    with tempfile.TemporaryDirectory(prefix="handheld_send_") as tmp_root:
+        extract_cache = {}
+        system_cache = {}
+
+        if (args.device or "").strip().lower() == "all":
+            devices = cfg.get("devices", {})
+            if not devices:
+                raise SystemExit("No devices configured in config.json.")
+            # Order servers/always-on first so interactive system choices (if any) happen against full-system lists
+            order = sorted(
+                devices.items(),
+                key=lambda kv: 0 if kv[1].get("os", "").lower() in ("romm", "bazzite", "retrodeck", "batocera") else 1,
+            )
+            online_hosts = {}
+            summary = []
+
+            if not args.dry_run:
+                print("CHECK probing all configured devices ...", flush=True)
+
+                def _probe(item):
+                    name, dev = item
+                    host = (dev.get("host") or "").strip()
+                    if not host:
+                        return name, None, "no host configured"
+                    sess = SSHSession(dev, host)
+                    try:
+                        ok, err = verify_device(sess, host, tcp_timeout=1.5, ssh_timeout=5)
+                        return name, (host if ok else None), err
+                    finally:
+                        sess.cleanup()
+
+                with concurrent.futures.ThreadPoolExecutor(max_workers=len(order)) as pool:
+                    for name, ok_host, err in pool.map(_probe, order):
+                        if ok_host:
+                            online_hosts[name] = ok_host
+                            print(f"  ONLINE   {name} ({ok_host})")
+                        else:
+                            print(f"  OFFLINE  {name} ({err}) - skipping")
+                if not online_hosts:
+                    print("\nNo devices are currently online.")
+                    return
+
+            for name, dev in order:
+                if not args.dry_run and name not in online_hosts:
+                    summary.append((name, "OFFLINE (skipped)"))
+                    continue
+                print(f"\n=== [{name}] ===", flush=True)
+                status = send_to_one_device(
+                    cfg, name, dev, args, tmp_root, extract_cache, system_cache,
+                    verified_host=online_hosts.get(name),
+                )
+                summary.append((name, status))
+
+            print("\n=== SUMMARY ===")
+            width = max(len(n) for n, _ in summary)
+            for name, status in summary:
+                print(f"  {name:<{width}} : {status}")
+            return
+
+        device_name, dev = select_device(cfg, args.device)
+        send_to_one_device(cfg, device_name, dev, args, tmp_root, extract_cache, system_cache)
 
 
 if __name__ == "__main__":

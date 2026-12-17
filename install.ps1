@@ -30,3 +30,14 @@ foreach ($name in $deviceNames) {
     $s.Save()
     Write-Host "Installed: $lnk"
 }
+
+if ($deviceNames.Count -gt 1) {
+    $allLnk = Join-Path $sendTo "All Retro Devices.lnk"
+    $s = $shell.CreateShortcut($allLnk)
+    $s.TargetPath = $py
+    $s.Arguments = "`"$script`" --device all"
+    $s.WorkingDirectory = $PSScriptRoot
+    $s.IconLocation = "shell32.dll,43"
+    $s.Save()
+    Write-Host "Installed: $allLnk"
+}
